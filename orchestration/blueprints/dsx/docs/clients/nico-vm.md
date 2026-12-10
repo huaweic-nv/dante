@@ -34,6 +34,8 @@ durable per-VM receipt before a NICo power request.
 
 The host OS recipe installs chrony with the prepared NICo NTP servers, and the
 modeled resolver publishes both NICo NTP names from the actual Service VIPs.
+DPF preparation sets the same addresses as the site's `ntp_servers`, so NICo
+configures them on each BMC.
 The [DPF preparation documentation](../tasks/deploy-nico.md#prepare-nico-dpf)
 describes PXE publication, tenant routing and checkpoint recovery. Generated
 full DSX workspaces also include `configuration.md` with their cache and

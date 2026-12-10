@@ -109,8 +109,8 @@ func TestDPFBMCCacheReferencesAgreeAndPreserveExplicitAliases(t *testing.T) {
 		{"generic source tag", cachetypes.Config{Repository: "nvcr.io/org/team"}, "source", canonical},
 		{"generic PXE tag", cachetypes.Config{Repository: "nvcr.io/org/team"}, "0.0.1", canonical},
 		{"bundle alias", cachetypes.Config{Repository: "nvcr.io/org/team", Images: map[string]cachetypes.Reference{
-			"nico-dpf-bmc-mock": {Repository: "nvcr.io/org/other", Path: "selected-bmc", Tag: "nico-local-25655bd50523-vm-bundle-2.0.2"},
-		}}, "", "nvcr.io/org/other/selected-bmc:nico-local-25655bd50523-vm-bundle-2.0.2"},
+			"nico-dpf-bmc-mock": {Repository: "nvcr.io/org/other", Path: "selected-bmc", Tag: "nico-local-018bb3322d3c-vm-bundle-2.0.2"},
+		}}, "", "nvcr.io/org/other/selected-bmc:nico-local-018bb3322d3c-vm-bundle-2.0.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inventory, err := DPFSupportImageInventory(DPFBuildSupportImagesRequest{ImageRegistry: tc.config, Tag: tc.tag})

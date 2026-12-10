@@ -650,3 +650,22 @@ sudo_cmd() {
 		})
 	}
 }
+
+func TestPinnedVMSourceSelection(t *testing.T) {
+	useDryRun(t)
+	req := InstallRequest{WorkingDirectory: "/home/test/nico/vm", VMSourceRevision: "main"}
+	client := NewClient(nil)
+	if _, err := client.Install(req); err == nil || !strings.Contains(err.Error(), "full 40-character commit SHA") {
+		t.Fatalf("expected immutable revision validation, got %v", err)
+	}
+	req.VMSourceRevision = strings.Repeat("a", 40)
+	req.RemoteVMSourcePath = "/tmp/manual-checkout"
+	if _, err := client.Install(req); err == nil || !strings.Contains(err.Error(), "only one") {
+		t.Fatalf("expected conflicting source validation, got %v", err)
+	}
+	req.RemoteVMSourcePath = ""
+	result, err := client.Install(req)
+	if err != nil || result.VMBinarySource != vmSourceRepository+"@"+req.VMSourceRevision || result.VMBinaryPath != "/home/test/nico/vm/bin/vm" {
+		t.Fatalf("unexpected pinned install result %+v, error %v", result, err)
+	}
+}

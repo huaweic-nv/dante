@@ -34,6 +34,14 @@ cannot be confirmed, the task reports the error, keeps the unit and the
 configuration, and fails, so that it can run again. A host that never had the
 server is not touched.
 
+When a deploy installed the power follower or the host key timer of a site
+with stock DPU BMC firmware (`dsx-dpu-power-follow.service`,
+`dsx-site-dpu-host-key.timer`), or the pending boot replay
+(`dsx-site-pending-boot-replay.timer`), the task stops, disables and removes
+those units before step 2. When one of them cannot be stopped, the task
+reports the error, keeps that unit and the markers, and fails, so that it can
+run again. A host that has none of them is not touched.
+
 The task fails when a service or a guest is still running after steps 1 to 3.
 The markers and the state then stay on the host, and the task can run again.
 
@@ -90,6 +98,15 @@ stops and removes the host container. `work_dir` stays on the host.
 | `host_container.name` | string | `dsx-site-host` | No | Container name on the host |
 | `host_container.image` | string | `localhost/dsx-site-host:24.04` | No | Image tag that the host builds from the embedded `Containerfile` |
 | `host_container.base_image` | string | `docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391` | No | Ubuntu 24.04 base image for the container build, pinned by digest |
+| `stock_dpu_bmc.units` | list of strings | `[]` | No | DPF units (`dhs`, `dh`, `dh2`, `dh3`) whose DPU BMC runs stock BlueField-3 BMC firmware. Empty keeps every DPU BMC simulated |
+| `stock_dpu_bmc.large_writes` | boolean | `true` | No | Use the 128 KiB USB RShim boot FIFO, the patched vendor RShim daemon and 128 KiB batched BFB downloads for faster BFB installs. `false` keeps the vendor daemon unchanged |
+| `stock_dpu_bmc.firmware_url` | string | `""` | With `units`, unless `firmware_file` or `firmware_host_file` is set | HTTPS URL of the BlueField-3 BMC firmware package (`bf3-bmc-fw.fwpkg`) that the simulator host downloads |
+| `stock_dpu_bmc.firmware_sha256` | string | `b6f4c7009afd049614ab8ac041ea9bdc8fa046117b2ab507b77b655dd6149bee` | No | SHA-256 of the firmware package |
+| `stock_dpu_bmc.firmware_file` | path | `""` | With `units`, unless `firmware_host_file` or `firmware_url` is set | Firmware package on the DANTE host, staged to the simulator host. Takes precedence over `firmware_url` |
+| `stock_dpu_bmc.firmware_host_file` | string | `""` | With `units`, unless `firmware_file` or `firmware_url` is set | Firmware package that is already on the simulator host, as an absolute path there. Used when `firmware_file` is empty, before `firmware_url` |
+| `stock_dpu_bmc.rshim_image` | string | `""` | No | Digest-pinned USB-capable RShim device package (`name@sha256:...`) for the stock units. Empty builds the RShim device from vmctl-library |
+| `stock_dpu_bmc.uefi_version` | string | `""` | No | UEFI version the stock units report for their DPU. Empty uses the version of the stock BFB the site installs |
+| `stock_dpu_bmc.bsp_version` | string | `""` | No | BSP version the stock units report for their DPU. Empty uses the version of the stock BFB the site installs |
 
 The target host comes from the workflow's `ssh` settings. Relative
 `tpm_ca_key_file` and `tpm_ca_cert_file` paths resolve from the directory of

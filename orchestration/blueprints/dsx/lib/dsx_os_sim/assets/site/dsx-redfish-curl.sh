@@ -30,25 +30,40 @@ case "$bmc" in
   dh3-dpu-bmc) factory=0penBmc ;;
   *) factory= ;;
 esac
+# Every BMC's certificate names library-bmc and is verified against the copy capture-dsx-bmc-certificates.sh recorded;
+# a stock DPU BMC (stock_dpu_bmc.units) carries the certificate the site put into its flash. Only its address
+# differs: IP names the unit's bootstrap address, and the firmware may hold a NICo lease by now
+# (dsx-stock-dpu-bmc-address.sh). The units are the setting, or what the deploy recorded when a hook calls this
+# script by itself (stock-dpu-bmc-units.sh).
+# shellcheck source=stock-dpu-bmc-units.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stock-dpu-bmc-units.sh"
+readonly stock_units=" ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} "
+current=$address
+stock=0
+if [[ $bmc == *-dpu-bmc && $stock_units == *" ${bmc%-dpu-bmc} "* ]]; then
+  stock=1
+  current=$("$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/dsx-stock-dpu-bmc-address.sh" "$bmc")
+fi
+readonly origin=https://library-bmc
+readonly identity=(--cacert "$certificates/$bmc.pem" --noproxy library-bmc --resolve "library-bmc:443:$current")
+# 60 is curl's "the peer's certificate cannot be verified": for a stock DPU BMC that is what the certificate DPF
+# installs at provisioning looks like (stock-dpu-bmc-units.sh). The request stays refused.
 bmc_curl() {
-  sudo -n curl --cacert "$certificates/$bmc.pem" --noproxy library-bmc \
-    --resolve "library-bmc:443:$address" "$@"
+  local status=0
+  sudo -n curl "${identity[@]}" "$@" || status=$?
+  [[ $status != 60 || $stock != 1 ]] || stock_dpu_bmc_certificate_replaced "$bmc"
+  return "$status"
 }
 # DSX_REDFISH_CONFIG names another curl config with the credential to use (check-dsx-new-hardware-contracts.sh's
 # one-time DPU BMC password).
 if [[ -n ${DSX_REDFISH_CONFIG:-} ]]; then
   [[ -f $DSX_REDFISH_CONFIG && ! -L $DSX_REDFISH_CONFIG ]] || { echo "invalid DSX_REDFISH_CONFIG" >&2; exit 2; }
-  bmc_curl --config "$DSX_REDFISH_CONFIG" "$@" "https://library-bmc$resource"
+  bmc_curl --config "$DSX_REDFISH_CONFIG" "$@" "$origin$resource"
   exit
 fi
 if [[ -n $factory ]] && [[ $(bmc_curl --config "$config" --silent --output /dev/null \
-    --write-out '%{http_code}' https://library-bmc/redfish/v1/Systems) == 401 ]]; then
-  printf 'user = "root:%s"\n' "$factory" | bmc_curl --config - "$@" "https://library-bmc$resource"
+    --write-out '%{http_code}' "$origin/redfish/v1/Systems") == 401 ]]; then
+  printf 'user = "root:%s"\n' "$factory" | bmc_curl --config - "$@" "$origin$resource"
   exit
 fi
-exec sudo -n curl \
-  --config "$config" \
-  --cacert "$certificates/$bmc.pem" \
-  --noproxy library-bmc \
-  --resolve "library-bmc:443:$address" \
-  "$@" "https://library-bmc$resource"
+bmc_curl --config "$config" "$@" "$origin$resource"

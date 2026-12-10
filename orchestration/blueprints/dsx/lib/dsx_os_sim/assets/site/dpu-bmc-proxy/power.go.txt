@@ -21,8 +21,11 @@ import (
 // RShim keeps running, so bring-up and installs are unaffected. A reboot inside a running host does not stop it, as on
 // hardware.
 
+// The poll is slow on purpose. Every vm command is a foreground request to the VM daemon, and a foreground request
+// cancels the daemon's background work for the whole state directory, which is where a BMC's accepted power-on is
+// carried out. A host launch takes about three seconds; a listing every two seconds never left it that long.
 const (
-	powerPollInterval  = 2 * time.Second
+	powerPollInterval  = 15 * time.Second
 	powerRetryInterval = 30 * time.Second
 	powerCommandTime   = 2 * time.Minute
 )
@@ -31,6 +34,9 @@ const (
 // and stopping or starting one.
 type machineStates interface {
 	states(ctx context.Context) (map[string]string, error)
+	// bootPending reports whether a stopped machine carries an accepted boot that has not been carried out: a
+	// power-on or a restart in progress, not a power-off.
+	bootPending(ctx context.Context, name string) (bool, error)
 	kill(ctx context.Context, name string) error
 	start(ctx context.Context, name string) error
 }
@@ -57,6 +63,28 @@ func (v vmCLI) states(ctx context.Context) (map[string]string, error) {
 		states[machine.Name] = machine.State
 	}
 	return states, nil
+}
+
+func (v vmCLI) bootPending(ctx context.Context, name string) (bool, error) {
+	out, err := exec.CommandContext(ctx, string(v), "inspect", name, "--format", "json").Output()
+	if err != nil {
+		return false, fmt.Errorf("vm inspect %s: %w", name, err)
+	}
+	type machine struct {
+		BootIntent *struct {
+			ID string `json:"id"`
+		} `json:"boot_intent"`
+	}
+	// One machine is printed as an object, several as a list.
+	var one machine
+	if err := json.Unmarshal(out, &one); err != nil {
+		var list []machine
+		if err := json.Unmarshal(out, &list); err != nil || len(list) != 1 {
+			return false, fmt.Errorf("vm inspect %s: unexpected output", name)
+		}
+		one = list[0]
+	}
+	return one.BootIntent != nil && one.BootIntent.ID != "", nil
 }
 
 func (v vmCLI) kill(ctx context.Context, name string) error {
@@ -87,10 +115,13 @@ type powerFollower struct {
 	hostRunning map[string]bool
 	// cut holds the DPUs the follower stopped with their host, and when it may next try to start each.
 	cut map[string]time.Time
+	// restarting holds the hosts last seen stopped with a boot pending, so that each restart is logged once.
+	restarting map[string]bool
 }
 
 func newPowerFollower(vm machineStates, units []powerUnit) *powerFollower {
-	return &powerFollower{vm: vm, units: units, now: time.Now, hostRunning: map[string]bool{}, cut: map[string]time.Time{}}
+	return &powerFollower{vm: vm, units: units, now: time.Now, hostRunning: map[string]bool{}, cut: map[string]time.Time{},
+		restarting: map[string]bool{}}
 }
 
 func (f *powerFollower) run() {
@@ -115,6 +146,25 @@ func (f *powerFollower) poll() {
 		}
 		running := hostState == "running"
 		was, seen := f.hostRunning[unit.host]
+		if seen && was && hostState == "stopped" {
+			// A restart, and a power-on that follows a power-off closely, leave the host stopped with an accepted
+			// boot until the VM daemon carries it out, which can take half a minute. That is not a power-off: the
+			// DPU keeps its power, and the host still counts as running, so that this is asked again at the next
+			// poll. The same when the question cannot be answered.
+			pending, err := f.vm.bootPending(ctx, unit.host)
+			if err != nil {
+				log.Printf("power follower: %s stopped, but %v; %s keeps running for now", unit.host, err, unit.dpu)
+				continue
+			}
+			if pending {
+				if !f.restarting[unit.host] {
+					log.Printf("power follower: %s is stopped with a boot pending (a restart or power-on in progress); %s keeps running", unit.host, unit.dpu)
+				}
+				f.restarting[unit.host] = true
+				continue
+			}
+		}
+		delete(f.restarting, unit.host)
 		f.hostRunning[unit.host] = running
 		switch {
 		case seen && was && hostState == "stopped":

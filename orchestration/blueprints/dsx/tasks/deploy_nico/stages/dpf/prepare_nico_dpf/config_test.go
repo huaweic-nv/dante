@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	charttypes "github.com/nvidia/dante/src/dante/pkg/chartcache/types"
+	vmtypes "github.com/nvidia/dante/src/dante/pkg/dsx/nico_vm/types"
 	stages "github.com/nvidia/dante/src/dante/tasks/deploy_nico/stages"
 	types "github.com/nvidia/dante/src/dante/tasks/deploy_nico/stages/dpf/prepare_nico_dpf/types"
 )
@@ -85,5 +86,21 @@ func TestResolveServiceChartVersions(t *testing.T) {
 	req, err = resolveRequest(conf, &stages.Results{})
 	if err != nil || len(req.ServiceChartVersions) != 0 {
 		t.Fatalf("disabled override: %+v, %v", req, err)
+	}
+}
+
+// Configuration loading allocates dpu_bmc even when the workspace omits it.
+// Only a mapping that names firmware or an RShim image selects the stock BMC.
+func TestResolveRequestTreatsAnEmptyStockDPUBMCMappingAsTheSimulator(t *testing.T) {
+	disabled := false
+	conf := types.Config{DPF: types.DPFConfig{ChartVersion: "1.0.0", DPUBMC: &vmtypes.DPUBMCConfig{EnableProxy: &disabled, LargeWrites: &disabled}}}
+	req, err := resolveRequest(conf, &stages.Results{})
+	if err != nil || req.DPUBMC != nil {
+		t.Fatalf("empty mapping selected a stock DPU BMC: %+v, %v", req.DPUBMC, err)
+	}
+	conf.DPF.DPUBMC.Firmware = "/inputs/bf3-bmc-fw.fwpkg"
+	req, err = resolveRequest(conf, &stages.Results{})
+	if err != nil || req.DPUBMC == nil || req.DPUBMC.Firmware != conf.DPF.DPUBMC.Firmware {
+		t.Fatalf("lost the stock DPU BMC selection: %+v, %v", req.DPUBMC, err)
 	}
 }

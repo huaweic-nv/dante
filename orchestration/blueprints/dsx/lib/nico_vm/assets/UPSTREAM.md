@@ -79,6 +79,30 @@ Redfish or the certificate built into the image. NICo already authenticates
 with the factory credentials it is given and accepts self-signed BMC
 certificates.
 
+The adapter can serve a host BMC's AC power cycle (HPE iLO `AuxCycle`) with
+`--tray-power-settle-seconds`, which `nico-local/bmc/run-bmc.sh` passes only
+when `BMC_TRAY_POWER_SETTLE_SECONDS` is set. The BMC then keeps the host off
+for that time, powers it on again the way a Redfish `On` does, and answers
+the cycle; its event log records the power-on. If the host does not start,
+the cycle is still answered and the host stays off. Its shim reaches only the
+host, so it relies on something else to power the tray's DPUs off meanwhile
+and cannot check that. Without the setting the BMC rejects the cycle. For this the default source moved on 2026-12-05 to commit
+`018bb3322d3c9cb58622e1cf01f0515e149f506e`, the first that serves the HPE
+actions and has `LibvirtCallbacks::with_tray_power_cycle`. That source builds
+with Rust 1.100.0, so the Containerfile's toolchain image moved to the digest
+its bmc-mock Dockerfile uses, and `Cargo.lock.patch` was regenerated for its
+`Cargo.lock`.
+
+On 2026-12-08 the adapter gained `--chassis-serial`, which vmctl-library's
+copy does not have. It replaces the serial bmc-mock derives from the BMC's MAC
+address with the configured one, which Redfish reports as the host's system and
+chassis `SerialNumber`; the host's DPUs keep their serials. Only a host-role BMC
+with the `hpe_proliant_dl380a_gen11` profile accepts it, the profile whose
+system and chassis both report that serial; other profiles and DPU BMCs, whose
+serial must match their host's inventory, refuse it at startup.
+`nico-local/bmc/run-bmc.sh` passes it only when `BMC_CHASSIS_SERIAL` is set,
+so a BMC without the setting reports the serial it did before.
+
 DPF source inputs from vmctl `c2fc9c4b8f82b8eba4d5d2fc2d042a2c92e82a8c`
 live in `reference`, with host adaptation scripts in `adapter` and only DPU
 image inputs and the stack in `../../nico_dpf/assets`. The importer manifest

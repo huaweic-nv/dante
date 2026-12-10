@@ -514,7 +514,15 @@ notices. DSX OS Sim's changes to them are under the same license.
 - src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc-mock/adapter/src/media.rs
 - src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc-mock/adapter/src/redfish.rs
 - src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc-mock/adapter/src/tests.rs
+- src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc-mock/adapter/src/tray.rs
 - src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc-mock/adapter/testdata/vm-bmc-virsh
+  Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+The following files copied unchanged from NVIDIA's vmctl-library
+(`library/bmc`) keep their upstream MIT license and copyright notices.
+
+- src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc/reset-network.sh
+- src/dante/pkg/dsx/nico_vm/assets/nico-local/bmc/vm-bmc-reset-network.service
   Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 MIT license terms for these files:

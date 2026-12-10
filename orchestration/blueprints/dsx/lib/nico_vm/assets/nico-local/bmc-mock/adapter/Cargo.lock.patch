@@ -1,9 +1,11 @@
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -12805,6 +12805,24 @@
+@@ -13082,6 +13082,24 @@
+ version = "0.9.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
- 
- [[package]]
++
++[[package]]
 +name = "vm-bmc-mock"
 +version = "0.1.0"
 +dependencies = [
@@ -20,8 +22,6 @@
 + "tracing",
 + "tracing-subscriber",
 +]
-+
-+[[package]]
+ 
+ [[package]]
  name = "vte"
- version = "0.14.1"
- source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -209,7 +209,7 @@ func TestInventoryPreservesOriginalNamesAndDistinctRecipeTags(t *testing.T) {
 		"nico-runtime-container-arm64": "nico-runtime-container:b2a72e643609a8c188d06fb31ee2781c638d6bf8-arm64",
 		"nico-dpf-arm64-builder":       "build-artifacts-container-cross-aarch64:b2a72e643609a8c188d06fb31ee2781c638d6bf8",
 		"nico-dpf-pxe-builder":         "nico-local-pxe-builder:nico-local",
-		"nico-dpf-bmc-mock":            "bmc-mock:nico-local-25655bd50523-vm-inputs" + bmcInput,
+		"nico-dpf-bmc-mock":            "bmc-mock:nico-local-018bb3322d3c-vm-inputs" + bmcInput,
 		"rms":                          "rms-api:5db9c6b3c380",
 		"rms-test-runner":              "dante-local-run:0.0.1",
 	} {

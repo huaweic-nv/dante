@@ -103,7 +103,7 @@ func (c Client) PrepareFlow(req FlowPreparationRequest) error {
 	}
 	script := fmt.Sprintf(`
 set -euo pipefail
-helm template flow %s --namespace flow%s --show-only templates/namespace.yaml | kubectl apply -f -
+helm template flow %s --namespace flow%s --set createNamespace=true --show-only templates/namespace.yaml | kubectl apply -f -
 helm template flow %s --namespace flow%s --show-only templates/certificate.yaml | kubectl apply -f -
 kubectl annotate namespace flow meta.helm.sh/release-name=flow meta.helm.sh/release-namespace=flow --overwrite
 kubectl label namespace flow app.kubernetes.io/managed-by=Helm --overwrite

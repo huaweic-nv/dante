@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+[Unit]
+Description=Restart the BMC's DHCP interfaces after a BMC factory reset
+After=vm-bmc-mock.service
+
+[Service]
+ExecStart=/usr/local/libexec/vm-bmc-reset-network
+Restart=on-failure
+RestartSec=5

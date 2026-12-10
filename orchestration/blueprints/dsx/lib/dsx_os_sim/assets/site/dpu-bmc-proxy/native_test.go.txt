@@ -1,0 +1,695 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"hash/crc32"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const dpuOSTargets = `"Targets":["redfish/v1/UpdateService/FirmwareInventory/DPU_OS"]`
+
+// NICo's request, as libredfish serializes it (machine-controller handler/decommissioning.rs): no scheme, a DNS name,
+// a doubled slash and plain HTTP.
+const nicoNativeBody = `{"ImageURI":"carbide-pxe.forge//public/blobs/internal/aarch64/preingestion.bfb",` +
+	`"TransferProtocol":"HTTP",` + dpuOSTargets + `}`
+
+func TestParseSimpleUpdateAcceptsNICosNativeInstall(t *testing.T) {
+	for _, check := range []struct{ uri, url string }{
+		{"carbide-pxe.forge//public/blobs/internal/aarch64/preingestion.bfb",
+			"http://carbide-pxe.forge/public/blobs/internal/aarch64/preingestion.bfb"},
+		{"http://carbide-pxe.forge/public/blobs/internal/aarch64/preingestion.bfb",
+			"http://carbide-pxe.forge/public/blobs/internal/aarch64/preingestion.bfb"},
+		{"pxe.site.example:8080//public/blobs/internal/aarch64/preingestion.bfb",
+			"http://pxe.site.example:8080/public/blobs/internal/aarch64/preingestion.bfb"},
+		{"10.44.0.9//public//blobs/internal/aarch64/preingestion.bfb",
+			"http://10.44.0.9/public/blobs/internal/aarch64/preingestion.bfb"},
+	} {
+		body := `{"ImageURI":"` + check.uri + `","TransferProtocol":"HTTP",` + dpuOSTargets + `}`
+		sel, ok, err := parseSimpleUpdate([]byte(body))
+		if err != nil || !ok || !sel.native || sel.bfCfg != "" || sel.bfb != "preingestion.bfb" || sel.nativeURL() != check.url {
+			t.Errorf("%s: %+v %v %v, want a native selection of %s", check.uri, sel, ok, err, check.url)
+		}
+	}
+	sel, ok, err := parseSimpleUpdate([]byte(nicoNativeBody))
+	if err != nil || !ok || !sel.native || sel.host != "carbide-pxe.forge" {
+		t.Fatalf("NICo's request: %+v %v %v", sel, ok, err)
+	}
+}
+
+// The two shapes stay separate: each is refused under the other's transfer protocol, and anything else names both.
+func TestParseSimpleUpdateRejectsWhatIsNeitherShape(t *testing.T) {
+	native := "carbide-pxe.forge//public/blobs/internal/aarch64/preingestion.bfb"
+	dpf := "10.46.0.1:31443/bfb/??a.bfb,bfcfg/b?/bfb-to-install"
+	for _, check := range []struct{ protocol, uri, want string }{
+		{"HTTP", "carbide-pxe.forge//public/blobs/internal/aarch64/forge.bfb", "managed image forge.bfb"},
+		{"HTTP", "carbide-pxe.forge//public/blobs/internal/aarch64/other.bfb", "ImageURI path is not"},
+		{"HTTP", "carbide-pxe.forge/preingestion.bfb", "ImageURI path is not"},
+		{"HTTP", "carbide-pxe.forge//public/blobs/internal/aarch64/../aarch64/preingestion.bfb", "ImageURI path is not"},
+		{"HTTP", "carbide-pxe.forge//public/blobs/internal/aarch64/preingestion%2ebfb", "escaped path"},
+		{"HTTP", native + "?x=1", "no credentials, query"},
+		{"HTTP", native + "#x", "no credentials, query"},
+		{"HTTP", "http://user:secret@carbide-pxe.forge//public/blobs/internal/aarch64/preingestion.bfb", "no credentials"},
+		{"HTTP", "https://" + native, "not a plain HTTP URL"},
+		{"HTTP", "ftp://" + native, "not a plain HTTP URL"},
+		{"HTTP", "[fd00::1]//public/blobs/internal/aarch64/preingestion.bfb", "DNS name or an IPv4 address"},
+		{"HTTP", "bad_host//public/blobs/internal/aarch64/preingestion.bfb", "DNS name or an IPv4 address"},
+		{"HTTP", "carbide-pxe.forge:0//public/blobs/internal/aarch64/preingestion.bfb", "invalid port"},
+		{"HTTP", dpf, "ImageURI"},
+		{"HTTPS", native, "not a DPF BFB registry install path"},
+		{"FTP", native, `TransferProtocol "FTP" is not accepted`},
+		{"", native, `TransferProtocol "" is not accepted`},
+	} {
+		body := `{"ImageURI":"` + check.uri + `","TransferProtocol":"` + check.protocol + `",` + dpuOSTargets + `}`
+		sel, ok, err := parseSimpleUpdate([]byte(body))
+		if err == nil || ok || !strings.Contains(err.Error(), check.want) {
+			t.Errorf("%s %s: %+v %v %v, want an error with %q", check.protocol, check.uri, sel, ok, err, check.want)
+			continue
+		}
+		// Every refusal outside DPF's own checks says which shapes are accepted.
+		if check.protocol != "HTTPS" && (!strings.Contains(err.Error(), "bfb-to-install") || !strings.Contains(err.Error(), nativeBFBPath)) {
+			t.Errorf("%s %s: error %q does not name both accepted shapes", check.protocol, check.uri, err)
+		}
+	}
+	two := `{"ImageURI":"` + native + `","TransferProtocol":"HTTP","Targets":["redfish/v1/UpdateService/FirmwareInventory/DPU_OS","x"]}`
+	if _, ok, err := parseSimpleUpdate([]byte(two)); err == nil || ok {
+		t.Error("a native install with two targets was accepted")
+	}
+}
+
+func TestNativeInstallDestinations(t *testing.T) {
+	site := &nativeInstall{Networks: []string{"10.44.0.0/16", "10.45.0.0/16"}}
+	for _, check := range []struct {
+		config *nativeInstall
+		ip     string
+		want   bool
+	}{
+		{nil, "10.44.0.9", true},
+		{nil, "192.168.7.7", true},
+		{nil, "127.0.0.1", false},
+		{nil, "169.254.169.254", false},
+		{nil, "8.8.8.8", false},
+		{nil, "fd00::1", false},
+		{&nativeInstall{}, "172.16.0.1", true},
+		{site, "10.45.1.1", true},
+		{site, "10.46.0.1", false},
+		{site, "192.168.7.7", false},
+		{site, "169.254.169.254", false},
+	} {
+		if got := check.config.allowed(net.ParseIP(check.ip)); got != check.want {
+			t.Errorf("%+v %s: allowed %v, want %v", check.config, check.ip, got, check.want)
+		}
+	}
+	for _, bad := range []*nativeInstall{{Resolvers: []string{"dns.example:53"}}, {Resolvers: []string{"10.45.1.1"}},
+		{Networks: []string{"10.45.1.1"}}, {Networks: []string{"fd00::/8"}}, {MaxBytes: -1}} {
+		if bad.validate() == nil {
+			t.Errorf("%+v was accepted", bad)
+		}
+	}
+	if err := (&nativeInstall{Resolvers: []string{"10.45.1.1:53"}, Networks: []string{"10.0.0.0/8"}}).validate(); err != nil {
+		t.Error(err)
+	}
+	if err := (*nativeInstall)(nil).validate(); err != nil {
+		t.Error(err)
+	}
+	// A BMC's own resolvers replace the shared ones; the networks stay.
+	own := site.forBMC(bmcConfig{Resolvers: []string{"10.45.1.1:53"}})
+	if len(own.Resolvers) != 1 || own.Resolvers[0] != "10.45.1.1:53" || len(own.Networks) != 2 || len(site.Resolvers) != 0 {
+		t.Errorf("a BMC's configuration %+v (shared %+v)", own, site)
+	}
+	if site.forBMC(bmcConfig{}) != site || (*nativeInstall)(nil).forBMC(bmcConfig{}) != nil {
+		t.Error("a BMC without resolvers does not use the shared configuration")
+	}
+	// The size limit is the shared one, or the default.
+	bounded := (&nativeInstall{MaxBytes: 4096}).forBMC(bmcConfig{Resolvers: []string{"10.45.1.1:53"}})
+	if bounded.limit() != 4096 || site.limit() != defaultNativeBFBBytes || (*nativeInstall)(nil).limit() != defaultNativeBFBBytes {
+		t.Errorf("limits %d %d %d", bounded.limit(), site.limit(), (*nativeInstall)(nil).limit())
+	}
+	if got := (*nativeInstall)(nil).forBMC(bmcConfig{Resolvers: []string{"10.44.1.1:53"}}); len(got.Resolvers) != 1 || got.allowed(net.ParseIP("8.8.8.8")) {
+		t.Errorf("a BMC's configuration without shared settings: %+v", got)
+	}
+}
+
+// bfbRecord is one image record of a BFB (checkBFB): the 24-byte header, format 1.2, and the payload padded to
+// eight bytes.
+func bfbRecord(id uint8, payload []byte, following uint64) []byte {
+	padded := append(bytes.Clone(payload), make([]byte, (8-len(payload)%8)%8)...)
+	record := make([]byte, 24, 24+len(padded))
+	binary.LittleEndian.PutUint64(record, 0x13026642|1<<32|2<<36|3<<52|uint64(id)<<56)
+	binary.LittleEndian.PutUint32(record[8:], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(record[12:], crc32.ChecksumIEEE(padded))
+	binary.LittleEndian.PutUint64(record[16:], following)
+	return append(record, padded...)
+}
+
+// bfbInventory is the software inventory the proxy reads from a BlueField-3 BFB, with the UEFI and BSP versions given.
+func bfbInventory(uefi, bsp string) string {
+	return "\x00" + `"Description": "This JSON represents the software inventory",` + "\x00" +
+		`"Members": [{"Name": "BF3_UEFI", "Version": "` + uefi + `"},` + "\x00" +
+		`{"Name": "BF3_BSP", "Version": "` + bsp + `"},` + "\x00" + `{"Name": "DOCA", "Version": "3.4.0"}],` + "\x00" +
+		`"Members@odata.count": 3` + "\x00"
+}
+
+// bfbBuild is a stand-in BlueField-3 BFB of three image records: binary filler, the software inventory and the rest
+// of the image.
+func bfbBuild(filler, uefi, bsp string) []byte {
+	return slices.Concat(bfbRecord(36, []byte(filler), 1<<1|1<<63), bfbRecord(1, []byte(bfbInventory(uefi, bsp)), 1<<63),
+		bfbRecord(63, []byte("rest of the image"), 0))
+}
+
+// bfbImage is the stand-in for the site's pinned stock BFB.
+func bfbImage(filler string) []byte {
+	return bfbBuild(filler, "4.15.0-19-g37c6f5adb2", "4.15.0.13977")
+}
+
+// nativeBMC is a BMC whose pinned stock BFB is image, with a stand-in vm CLI that records its arguments and stdin, and
+// a native install allowed to fetch from the test server on the loopback network.
+func nativeBMC(t *testing.T, image []byte) (*bmc, string) {
+	t.Helper()
+	dir := t.TempDir()
+	pinned := filepath.Join(dir, "bf-bundle-3.4.0-92.bfb")
+	suffix := filepath.Join(dir, "suffix")
+	vm := filepath.Join(dir, "vm")
+	for path, content := range map[string]string{pinned: string(image), suffix: "device=/dev/vda\n",
+		vm: "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$0.args\"\ncat >\"$0.stdin\"\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := loadState(filepath.Join(dir, "state"), "10.45.1.31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := newMediaStore(filepath.Join(dir, "media"), "http://10.45.1.1:18600", pinned, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(image)
+	return &bmc{config: bmcConfig{Name: "dh-dpu-bmc"}, state: state, media: store, stateDir: dir,
+		native: &nativeInstall{Networks: []string{"127.0.0.0/8"}},
+		stock:  &stockInstall{BFB: pinned, BFBSHA256: hex.EncodeToString(digest[:]), Suffix: suffix, VM: vm}}, vm
+}
+
+// nicoServer serves body at the canonical path of NICo's vanilla BFB, and nothing else.
+func nicoServer(t *testing.T, body []byte) (*httptest.Server, selection) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != nativeBFBPath || r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		// A file server states the size, as NICo's boot artifact server does.
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	// NICo names the server by a DNS name; the proxy resolves it and connects to the allowed address.
+	sel, ok, err := parseSimpleUpdate([]byte(`{"ImageURI":"localhost:` + port + `/` + nativeBFBPath +
+		`","TransferProtocol":"HTTP",` + dpuOSTargets + `}`))
+	if err != nil || !ok || !sel.native {
+		t.Fatalf("parse: %+v %v %v", sel, ok, err)
+	}
+	return server, sel
+}
+
+// installedPinned fails unless the BMC ran the install script for the site's pinned copy, from the media server and
+// not from the URL NICo named, with the suffix alone as bf.cfg.
+func installedPinned(t *testing.T, b *bmc, vm string) {
+	t.Helper()
+	staged, _ := filepath.Glob(filepath.Join(b.stateDir, "media", "*.cfg"))
+	if len(staged) != 1 {
+		t.Fatalf("%d staged bf.cfg files, want 1", len(staged))
+	}
+	body, _ := os.ReadFile(staged[0])
+	if !regexp.MustCompile(`^DSX_SITE_NATIVE_INSTALL=yes\nDSX_SITE_INSTALL_NONCE=[0-9a-f]{32}\ndevice=/dev/vda\n$`).Match(body) {
+		t.Fatalf("staged bf.cfg %q", body)
+	}
+	args, _ := os.ReadFile(vm + ".args")
+	if !strings.HasPrefix(string(args), "shell\ndh-dpu-bmc\n--\nsudo\nsh\n-s\n--\nhttp://10.45.1.1:18600/stock.bfb\n"+b.stock.BFBSHA256+"\n") ||
+		strings.Contains(string(args), "localhost") {
+		t.Fatalf("vm arguments %q", args)
+	}
+	if script, _ := os.ReadFile(vm + ".stdin"); string(script) != bmcInstallScript {
+		t.Fatal("the BMC install script was not sent on stdin")
+	}
+	if _, err := time.Parse(time.RFC3339, b.state.data.NativeBoot); err != nil {
+		t.Fatalf("no boot record after the install: %q", b.state.data.NativeBoot)
+	}
+}
+
+// A native install checks the BFB NICo named, then installs the pinned copy with the suffix alone: no DPF bf.cfg, and
+// the one line that tells the suffix so. When NICo publishes the pinned BFB itself, the record says so.
+func TestInstallNativeInstallsThePinnedBFBWithTheSuffixAlone(t *testing.T) {
+	image := bfbImage(strings.Repeat("\xff", 5000))
+	b, vm := nativeBMC(t, image)
+	_, sel := nicoServer(t, image)
+	installed, err := b.installNative(sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedPinned(t, b, vm)
+	if got := b.state.data.Installed; got["DPU_UEFI"] != "4.15.0-19-g37c6f5adb2" || got["DPU_BSP"] != "4.15.0.13977" || got["DPU_OS"] != "DOCA 3.4.0" {
+		t.Fatalf("installed versions %v", got)
+	}
+	named := b.state.data.NativeBFB
+	if named == nil || !named.Pinned || named.SHA256 != b.stock.BFBSHA256 || named.Bytes != int64(len(image)) || named.Images != 3 ||
+		named.URL != sel.nativeURL() || named.Versions["DPU_UEFI"] != "4.15.0-19-g37c6f5adb2" {
+		t.Fatalf("record of the BFB NICo named: %+v", named)
+	}
+	if want := "installed preingestion.bfb (SHA-256 " + b.stock.BFBSHA256; !strings.HasPrefix(installed, want) ||
+		!strings.HasSuffix(installed, "it is the site's pinned stock BFB") {
+		t.Fatalf("message %q", installed)
+	}
+}
+
+// Which vanilla BFB NICo publishes is NICo's choice: another well-formed BlueField-3 BFB is accepted and recorded with
+// its digest, the BMC still installs the site's pinned copy, and the inventory reports the installed versions.
+func TestInstallNativeAcceptsAnotherBuildAndInstallsThePinnedBFB(t *testing.T) {
+	b, vm := nativeBMC(t, bfbImage("pinned"))
+	other := bfbBuild(strings.Repeat("\xfe", 9000), "4.13.3-2-g1a2b3c4d5e", "4.13.3.13901")
+	_, sel := nicoServer(t, other)
+	installed, err := b.installNative(sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedPinned(t, b, vm)
+	digest := sha256.Sum256(other)
+	served := hex.EncodeToString(digest[:])
+	named := b.state.data.NativeBFB
+	if named == nil || named.Pinned || named.SHA256 != served || named.Bytes != int64(len(other)) || named.Images != 3 ||
+		named.Versions["DPU_UEFI"] != "4.13.3-2-g1a2b3c4d5e" || named.Versions["DPU_BSP"] != "4.13.3.13901" {
+		t.Fatalf("record of the BFB NICo named: %+v", named)
+	}
+	if _, err := time.Parse(time.RFC3339, named.Checked); err != nil {
+		t.Fatalf("record time %q", named.Checked)
+	}
+	// The DPU runs the pinned BFB: its versions are reported, not those of the BFB NICo named.
+	if got := b.state.data.Installed; got["DPU_UEFI"] != "4.15.0-19-g37c6f5adb2" || got["DPU_BSP"] != "4.15.0.13977" {
+		t.Fatalf("installed versions %v", got)
+	}
+	for _, want := range []string{"installed the site's pinned stock BFB bf-bundle-3.4.0-92.bfb", b.stock.BFBSHA256, served,
+		"NICo publishes another build", "UEFI 4.13.3-2-g1a2b3c4d5e"} {
+		if !strings.Contains(installed, want) {
+			t.Errorf("message %q lacks %q", installed, want)
+		}
+	}
+	// The record survives a restart of the proxy and a factory reset of the BMC.
+	state, err := loadState(filepath.Join(b.stateDir, "state"), "10.45.1.31")
+	if err != nil || state.data.NativeBFB == nil || state.data.NativeBFB.SHA256 != served {
+		t.Fatalf("record after a restart: %+v %v", state.data.NativeBFB, err)
+	}
+	if err := state.factoryReset("root"); err != nil || state.data.NativeBFB == nil {
+		t.Fatalf("record after a factory reset: %+v %v", state.data.NativeBFB, err)
+	}
+}
+
+// The BFB does not come through DPF's verified registry, so its form decides: what is not a well-formed BlueField-3
+// BFB, a truncated or corrupted download included, is refused before the BMC installs anything.
+func TestInstallNativeRefusesWhatIsNotAWellFormedBFB(t *testing.T) {
+	good := bfbImage("pinned")
+	corrupted := bytes.Clone(good)
+	corrupted[30] ^= 1
+	version := bytes.Clone(good)
+	version[4] = 2
+	words := bytes.Clone(good)
+	words[6] = 4 << 4
+	var many []byte
+	for range maxBFBImages + 1 {
+		many = append(many, bfbRecord(7, nil, 0)...)
+	}
+	for _, check := range []struct {
+		name string
+		body []byte
+		want string
+	}{
+		{"empty", nil, "it is empty"},
+		{"not a BFB", []byte(strings.Repeat("<html>not found</html>", 20)), "no image header at byte 0"},
+		{"header cut short", good[:len(good)-len(bfbRecord(63, []byte("rest of the image"), 0))+10], "bytes into an image header"},
+		{"payload cut short", good[:len(good)-9], "payload of image 63"},
+		{"corrupted payload", corrupted, "has CRC-32"},
+		{"trailing bytes", append(bytes.Clone(good), "trailing bytes that are no record"...), "no image header at byte"},
+		{"unsupported format", version, "has format 2.0"},
+		{"unsupported header length", words, "with 4 header words"},
+		{"missing following image", slices.Concat(bfbRecord(36, []byte("x"), 1<<1), bfbRecord(63, nil, 0)), "following images that are missing"},
+		{"too many records", many, "more than 1024 image records"},
+		{"no software inventory", slices.Concat(bfbRecord(36, []byte("filler"), 1<<63), bfbRecord(63, nil, 0)), "carries no software inventory"},
+		{"inventory of another platform", bfbRecord(1, []byte(strings.ReplaceAll(bfbInventory("4.9.3", "4.9.3.1"), "BF3_", "BF2_")), 0),
+			"inventory lacks BF3_UEFI or BF3_BSP"},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			b, vm := nativeBMC(t, good)
+			_, sel := nicoServer(t, check.body)
+			installed, err := b.installNative(sel)
+			if err == nil || installed != "" || !strings.Contains(err.Error(), check.want) ||
+				!strings.Contains(err.Error(), "the BFB NICo named is not installed") {
+				t.Fatalf("accepted or refused for another reason: %q %v", installed, err)
+			}
+			if _, err := os.Stat(vm + ".args"); err == nil {
+				t.Fatal("the BMC install ran for a refused BFB")
+			}
+			if b.state.data.NativeBoot != "" || len(b.state.data.Installed) != 0 || b.state.data.NativeBFB != nil {
+				t.Fatalf("a refused install was recorded: %+v", b.state.data)
+			}
+		})
+	}
+}
+
+// checkBFB counts the image records and bytes of a well-formed BFB, and the inventory scan reads the same versions
+// from it as the DPF path's inspectBFB.
+func TestCheckBFBAndInventoryScanAgreeWithTheDPFPath(t *testing.T) {
+	image := bfbImage(strings.Repeat("\xff\x00text", 700))
+	images, size, err := checkBFB(bytes.NewReader(image))
+	if err != nil || images != 3 || size != int64(len(image)) {
+		t.Fatalf("checkBFB: %d images, %d bytes, %v", images, size, err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(image) }))
+	defer server.Close()
+	versions, digest, err := inspectBFB(server.Client(), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := inspectNativeBFB(server.Client(), server.URL)
+	if err != nil || named.SHA256 != digest || len(named.Versions) != len(versions) {
+		t.Fatalf("inspectNativeBFB %+v %v, inspectBFB %v %s", named, err, versions, digest)
+	}
+	for component, version := range versions {
+		if named.Versions[component] != version {
+			t.Errorf("%s: %q, the DPF path reads %q", component, named.Versions[component], version)
+		}
+	}
+	// The scan gives the same lines however the stream is cut.
+	whole, pieces := &inventoryScan{}, &inventoryScan{}
+	_, _ = whole.Write(image)
+	for _, character := range image {
+		_, _ = pieces.Write([]byte{character})
+	}
+	if !whole.done || !slices.Equal(whole.lines, pieces.lines) {
+		t.Fatalf("scan of the whole image %q, byte by byte %q", whole.lines, pieces.lines)
+	}
+	pinned := filepath.Join(t.TempDir(), "pinned.bfb")
+	if err := os.WriteFile(pinned, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pinnedVersions(pinned); err != nil || got["DPU_UEFI"] != versions["DPU_UEFI"] || got["DPU_BSP"] != versions["DPU_BSP"] {
+		t.Fatalf("pinnedVersions %v %v", got, err)
+	}
+}
+
+// The fetch goes only to an address in the site's networks, follows no redirect and stops at the size limit.
+func TestInstallNativeRestrictsTheFetch(t *testing.T) {
+	image := bfbImage("pinned")
+	t.Run("address outside the site's networks", func(t *testing.T) {
+		b, vm := nativeBMC(t, image)
+		_, sel := nicoServer(t, image)
+		b.native = nil
+		if _, err := b.installNative(sel); err == nil || !strings.Contains(err.Error(), "none of them an address in the site's networks") {
+			t.Fatalf("a loopback server was fetched without being allowed: %v", err)
+		}
+		if _, err := os.Stat(vm + ".args"); err == nil {
+			t.Fatal("the BMC install ran")
+		}
+	})
+	t.Run("redirect", func(t *testing.T) {
+		b, _ := nativeBMC(t, image)
+		target, _ := nicoServer(t, image)
+		redirect := httptest.NewServer(http.RedirectHandler(target.URL+nativeBFBPath, http.StatusFound))
+		defer redirect.Close()
+		sel := selection{host: strings.TrimPrefix(redirect.URL, "http://"), bfb: nativeBFBName, native: true}
+		if _, err := b.installNative(sel); err == nil || !strings.Contains(err.Error(), "redirect") {
+			t.Fatalf("a redirect was followed: %v", err)
+		}
+	})
+	t.Run("larger than the limit", func(t *testing.T) {
+		b, vm := nativeBMC(t, image)
+		b.native.MaxBytes = int64(len(image))
+		_, sel := nicoServer(t, bfbImage(strings.Repeat("x", 4096)))
+		if _, err := b.installNative(sel); err == nil || !strings.Contains(err.Error(), "larger than the "+strconv.Itoa(len(image))+" a BFB may have here") {
+			t.Fatalf("an oversized BFB was read: %v", err)
+		}
+		if _, err := os.Stat(vm + ".args"); err == nil {
+			t.Fatal("the BMC install ran")
+		}
+		// At the limit it is read.
+		_, sel = nicoServer(t, image)
+		if _, err := b.installNative(sel); err != nil {
+			t.Fatalf("a BFB of the limit's size: %v", err)
+		}
+	})
+	t.Run("larger than the limit, streamed", func(t *testing.T) {
+		b, _ := nativeBMC(t, image)
+		b.native.MaxBytes = 16 << 10
+		// One record that declares, and streams without a Content-Length, more payload than the limit.
+		payload := bytes.Repeat([]byte("x"), 64<<10)
+		record := bfbRecord(36, payload, 0)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for start := 0; start < len(record); start += 1024 {
+				_, _ = w.Write(record[start:min(start+1024, len(record))])
+				w.(http.Flusher).Flush()
+			}
+		}))
+		defer server.Close()
+		sel := selection{host: strings.TrimPrefix(server.URL, "http://"), bfb: nativeBFBName, native: true}
+		if _, err := b.installNative(sel); err == nil || !strings.Contains(err.Error(), "the BFB is larger than a BFB may be here") {
+			t.Fatalf("an oversized stream was read: %v", err)
+		}
+	})
+}
+
+// NICo's unmodified request, authenticated with the BMC's credentials, is answered with a task its Redfish client can
+// decode, and that task completes; afterwards the system reports the boot NICo waits for.
+func TestNativeSimpleUpdateReachesTaskAndBootCompletion(t *testing.T) {
+	image := bfbImage("pinned")
+	b, _ := nativeBMC(t, image)
+	_, sel := nicoServer(t, image)
+	b.state.setCredentials("root", "site-password")
+	body := `{"ImageURI":"` + sel.host + `/` + nativeBFBPath + `","TransferProtocol":"HTTP",` + dpuOSTargets + `}`
+	request := httptest.NewRequest(http.MethodPost, simpleUpdatePath, strings.NewReader(body))
+	request.SetBasicAuth("root", "site-password")
+	recorder := httptest.NewRecorder()
+	b.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("SimpleUpdate: %d %s", recorder.Code, recorder.Body)
+	}
+	// The fields libredfish's Task and Message require: @odata.id, @odata.type, Id, and Message with MessageId.
+	type task struct {
+		ODataID   string `json:"@odata.id"`
+		ODataType string `json:"@odata.type"`
+		Id        string
+		TaskState string
+		Percent   int `json:"PercentComplete"`
+		Messages  []struct {
+			Message, MessageId string
+			MessageArgs        []string
+		}
+	}
+	var accepted task
+	if err := json.Unmarshal(recorder.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	location := recorder.Header().Get("Location")
+	if !regexp.MustCompile(`^dsx-native-install-[0-9]+$`).MatchString(accepted.Id) || accepted.ODataID != location ||
+		location != "/redfish/v1/TaskService/Tasks/"+accepted.Id || accepted.ODataType == "" || accepted.TaskState != "Running" ||
+		len(accepted.Messages) != 1 || accepted.Messages[0].MessageId != "TaskEvent.1.0.TaskStarted" {
+		t.Fatalf("accepted task %+v at %q", accepted, location)
+	}
+	var polled task
+	for deadline := time.Now().Add(30 * time.Second); polled.TaskState != "Completed"; time.Sleep(20 * time.Millisecond) {
+		request := httptest.NewRequest(http.MethodGet, location, nil)
+		request.SetBasicAuth("root", "site-password")
+		recorder := httptest.NewRecorder()
+		b.ServeHTTP(recorder, request)
+		polled = task{}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &polled); err != nil || recorder.Code != http.StatusOK {
+			t.Fatalf("poll: %d %s %v", recorder.Code, recorder.Body, err)
+		}
+		if polled.TaskState == "Exception" || time.Now().After(deadline) {
+			t.Fatalf("task %+v", polled)
+		}
+	}
+	if polled.Percent != 100 || polled.Messages[0].MessageId != "TaskEvent.1.0.TaskCompletedOK" ||
+		!strings.HasPrefix(polled.Messages[0].Message, "installed preingestion.bfb (SHA-256 "+b.stock.BFBSHA256+", ") {
+		t.Fatalf("completed task %+v", polled)
+	}
+	system := b.state.mergeNativeBoot([]byte(`{"Id":"Bluefield","PowerState":"On","BootProgress":{"LastState":"OSBootStarted"}}`))
+	var reported struct {
+		BootProgress struct{ LastState, LastStateTime string }
+	}
+	if err := json.Unmarshal(system, &reported); err != nil || reported.BootProgress.LastState != "OSRunning" || reported.BootProgress.LastStateTime == "" {
+		t.Fatalf("system after the install: %s", system)
+	}
+}
+
+// A refused native install fails its task with the reason, in a state NICo treats as failed.
+func TestNativeSimpleUpdateFailsItsTask(t *testing.T) {
+	b, _ := nativeBMC(t, bfbImage("pinned"))
+	_, sel := nicoServer(t, []byte("<html>not found</html>, with the status of a page that exists"))
+	header := http.Header{}
+	status, value := b.simpleUpdate(sel, header)
+	if status != http.StatusAccepted {
+		t.Fatalf("SimpleUpdate: %d %v", status, value)
+	}
+	id := strings.TrimPrefix(header.Get("Location"), "/redfish/v1/TaskService/Tasks/")
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		b.state.mu.Lock()
+		task := b.state.data.Tasks[id]
+		b.state.mu.Unlock()
+		if task.State == "Exception" {
+			if !task.Native || !strings.Contains(task.Message, "is not a well-formed BFB: no image header at byte 0") {
+				t.Fatalf("failed task %+v", task)
+			}
+			break
+		}
+		if task.State != "Running" || time.Now().After(deadline) {
+			t.Fatalf("task %+v", task)
+		}
+	}
+	_, document := b.state.task(id)
+	raw, _ := json.Marshal(document)
+	if !strings.Contains(string(raw), `"MessageId":"TaskEvent.1.0.TaskAborted"`) || !strings.Contains(string(raw), `"TaskState":"Exception"`) {
+		t.Fatalf("task document %s", raw)
+	}
+}
+
+// siteResolver answers every A query with address, as the site resolver the BMCs use answers for NICo's names.
+func siteResolver(t *testing.T, address net.IP) string {
+	t.Helper()
+	connection, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { connection.Close() })
+	go func() {
+		query := make([]byte, 512)
+		for {
+			size, client, err := connection.ReadFrom(query)
+			if err != nil {
+				return
+			}
+			// The question ends after its name's last (empty) label, type and class; an EDNS record may follow it.
+			end := 12
+			for end < size && query[end] != 0 {
+				end += int(query[end]) + 1
+			}
+			if end += 5; end > size {
+				continue
+			}
+			// The query's ID and question, one answer: a pointer to the name, type A, class IN, a TTL and the address.
+			reply := append([]byte{query[0], query[1], 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0}, query[12:end]...)
+			reply = append(reply, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4)
+			_, _ = connection.WriteTo(append(reply, address.To4()...), client)
+		}
+	}()
+	return connection.LocalAddr().String()
+}
+
+// The name in NICo's ImageURI is resolved by the configured site resolvers, not the outer host's.
+func TestInstallNativeResolvesNICosNameWithTheSiteResolvers(t *testing.T) {
+	image := bfbImage("pinned")
+	b, vm := nativeBMC(t, image)
+	server, _ := nicoServer(t, image)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	b.native.Resolvers = []string{siteResolver(t, net.ParseIP("127.0.0.1"))}
+	sel, ok, err := parseSimpleUpdate([]byte(`{"ImageURI":"carbide-pxe.forge:` + port + `/` + nativeBFBPath +
+		`","TransferProtocol":"HTTP",` + dpuOSTargets + `}`))
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, err := b.installNative(sel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(vm + ".args"); err != nil {
+		t.Fatal("the BMC install did not run")
+	}
+	// The same name at an address outside the site's networks is not fetched.
+	b.native.Resolvers = []string{siteResolver(t, net.ParseIP("203.0.113.7"))}
+	if _, err := b.installNative(sel); err == nil || !strings.Contains(err.Error(), "carbide-pxe.forge resolves to [203.0.113.7], none of them") {
+		t.Fatalf("a name outside the site's networks was fetched: %v", err)
+	}
+}
+
+// A native install interrupted by a restart of the proxy stays decodable by NICo's client.
+func TestRestartKeepsANativeTaskNative(t *testing.T) {
+	dir := t.TempDir()
+	state, err := loadState(dir, "10.45.1.31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := state.addTask("dsx-native-install", installTask{State: "Running", Message: "installing preingestion.bfb", Native: true})
+	if state, err = loadState(dir, "10.45.1.31"); err != nil {
+		t.Fatal(err)
+	}
+	if task := state.data.Tasks[id]; task.State != "Exception" || !task.Native {
+		t.Fatalf("task after a restart: %+v, want a native Exception", task)
+	}
+}
+
+// DPF's task replies are as they were: no native marker and no MessageId.
+func TestDPFTasksAreUnchanged(t *testing.T) {
+	state, err := loadState(t.TempDir(), "10.45.1.31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := state.newTask("installing bf-bundle")
+	_, document := state.task(id)
+	raw, _ := json.Marshal(document)
+	want := `{"@odata.id":"/redfish/v1/TaskService/Tasks/dsx-dpf-install-1","@odata.type":"#Task.v1_10_0.Task",` +
+		`"Id":"dsx-dpf-install-1","Messages":[{"Message":"installing bf-bundle","Severity":"OK"}],"Name":"BFB install",` +
+		`"PercentComplete":0,"TaskState":"Running","TaskStatus":"OK"}`
+	if string(raw) != want {
+		t.Fatalf("DPF task %s\nwant     %s", raw, want)
+	}
+	if !taskPath.MatchString("/redfish/v1/TaskService/Tasks/"+id) || !taskPath.MatchString("/redfish/v1/TaskService/Tasks/dsx-native-install-7") {
+		t.Fatal("a task ID is not served")
+	}
+}
+
+// OSRunning is reported only after a native install, only for a powered-on system, and ends with the next install.
+func TestNativeBootProgress(t *testing.T) {
+	state, err := loadState(t.TempDir(), "10.45.1.31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := []byte(`{"Id":"Bluefield","PowerState":"On"}`)
+	if got := state.mergeNativeBoot(on); string(got) != string(on) {
+		t.Fatalf("a system without a native install was patched: %s", got)
+	}
+	state.setNativeBoot("2026-01-02T03:04:05Z")
+	if got := string(state.mergeNativeBoot(on)); !strings.Contains(got, `"BootProgress":{"LastState":"OSRunning","LastStateTime":"2026-01-02T03:04:05Z"}`) {
+		t.Fatalf("system %s", got)
+	}
+	if got := string(state.mergeNativeBoot([]byte(`{"Id":"Bluefield"}`))); !strings.Contains(got, `"OSRunning"`) {
+		t.Fatalf("system without a power state %s", got)
+	}
+	if got := string(state.mergeNativeBoot([]byte(`{"PowerState":"Off","BootProgress":{"LastState":"None"}}`))); strings.Contains(got, "OSRunning") {
+		t.Fatalf("a powered-off system reports %s", got)
+	}
+	if !systemPath.MatchString("/redfish/v1/Systems/Bluefield") || systemPath.MatchString("/redfish/v1/Systems/Bluefield/Bios") ||
+		systemPath.MatchString("/redfish/v1/Systems") {
+		t.Fatal("the patched path is not the system resource alone")
+	}
+	// A factory reset of the BMC does not change the DPU's OS; the next install does.
+	if err := state.factoryReset("root"); err != nil || state.data.NativeBoot == "" {
+		t.Fatalf("factory reset: %v %q", err, state.data.NativeBoot)
+	}
+	state.setNativeBoot("")
+	if got := state.mergeNativeBoot(on); string(got) != string(on) {
+		t.Fatalf("the boot record outlived the next install: %s", got)
+	}
+}

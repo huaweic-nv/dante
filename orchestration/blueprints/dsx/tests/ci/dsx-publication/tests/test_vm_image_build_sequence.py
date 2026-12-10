@@ -69,6 +69,7 @@ class ImageBuildSequenceTests(unittest.TestCase):
                 (root / "inputs").mkdir()
                 (source / "devices/rshim/bootmedia/loader/build.sh").write_text("")
                 (source / "dante/stock_bfb.py").write_text("")
+                (source / "dante/stock_dpu_bmc.py").write_text("")
                 shutil.copyfile(ADAPTER / "tenant-time.py", source / "dante/tenant-time.py")
                 (root / "config.json").write_text(json.dumps({"source_path": str(source)}))
                 values = source / "helm-prereqs/values/nico-core.yaml"

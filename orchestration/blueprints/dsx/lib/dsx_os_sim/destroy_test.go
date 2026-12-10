@@ -197,3 +197,117 @@ esac
 		t.Errorf("unexpected output:\n%s", output)
 	}
 }
+
+// The followers of a site with stock DPU BMC firmware and the pending boot replay keep running the operator's vm: the
+// teardown stops and removes them before the stacks go down, and leaves a host without them alone.
+func TestDestroyRemovesTheFollowerUnits(t *testing.T) {
+	all := []string{"dsx-dpu-power-follow.service", "dsx-site-dpu-host-key.timer", "dsx-site-dpu-host-key.service",
+		"dsx-site-pending-boot-replay.timer", "dsx-site-pending-boot-replay.service"}
+	for _, test := range []struct {
+		name      string
+		installed []string
+		active    string
+		vm        bool
+		wantErr   bool
+	}{
+		{"all installed", all, "", true, false},
+		{"none installed", nil, "", true, false},
+		{"only the replay", all[3:], "", true, false},
+		{"a follower does not stop", all, "dsx-dpu-power-follow.service", true, true},
+		{"no vm binary", all, "", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newDestroyHarness(t, systemctlAbsentUnits)
+			calls, units := filepath.Join(h.root, "calls"), filepath.Join(h.root, "units")
+			if err := os.MkdirAll(units, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			h.write(filepath.Join(h.stubs, "systemctl"), fmt.Sprintf(`#!/bin/bash
+echo "systemctl $*" >>%q
+case "$*" in
+  *"show --property LoadState"*) echo not-found;;
+  "is-active --quiet "%q) exit 0;;
+  *is-active*) exit 3;;
+esac
+exit 0
+`, calls, test.active))
+			vm := filepath.Join(h.root, "work/dsx-site/bin/vm")
+			if test.vm {
+				h.write(vm, fmt.Sprintf("#!/bin/sh\necho \"vm $*\" >>%q\nexit 0\n", calls))
+			} else if err := os.Remove(vm); err != nil {
+				t.Fatal(err)
+			}
+			for _, unit := range test.installed {
+				h.write(filepath.Join(units, unit), "")
+			}
+			command := exec.Command("bash", filepath.Join(h.root, "assets/dsx-site.sh"), "destroy")
+			command.Env = []string{
+				"PATH=" + h.stubs + ":" + os.Getenv("PATH"),
+				"DSX_SITE_WORK_DIR=" + filepath.Join(h.root, "work"), "DSX_SITE_INPUTS_DIR=" + filepath.Join(h.root, "inputs"),
+				"DSX_SITE_ASSETS_DIR=" + filepath.Join(h.root, "assets"), "DSX_SITE_ASSETS_SHA256=abc",
+				"DSX_SITE_OPERATOR=operator", "DSX_SITE_PURGE=false", "DSX_SITE_SYSTEMD_DIR=" + units,
+			}
+			output, err := command.CombinedOutput()
+			if (err != nil) != test.wantErr {
+				t.Fatalf("destroy: err=%v, want error %t:\n%s", err, test.wantErr, output)
+			}
+			recorded, _ := os.ReadFile(calls)
+			log := string(recorded)
+			down := strings.Index(log, "vm stack down")
+			if test.vm && down < 0 {
+				t.Fatalf("the stacks were not stopped:\n%s", log)
+			}
+			for _, unit := range all {
+				_, statErr := os.Stat(filepath.Join(units, unit))
+				stop := strings.Index(log, "systemctl disable --now "+unit)
+				installed := strings.Contains(" "+strings.Join(test.installed, " ")+" ", " "+unit+" ")
+				switch {
+				case !installed:
+					if strings.Contains(log, unit) {
+						t.Errorf("%s is not installed and must not be touched:\n%s", unit, log)
+					}
+				case stop < 0 || (test.vm && stop > down):
+					t.Errorf("%s must be stopped and disabled before the stacks go down:\n%s", unit, log)
+				case unit == test.active:
+					if statErr != nil || !strings.Contains(string(output), "ERROR: "+unit+" was not removed") {
+						t.Errorf("%s still runs: its unit must stay and the error must name it:\n%s", unit, output)
+					}
+				case statErr == nil:
+					t.Errorf("%s was not removed:\n%s", unit, output)
+				}
+			}
+			if reloaded := strings.Contains(log, "systemctl daemon-reload"); reloaded != (len(test.installed) > 0) {
+				t.Errorf("systemd reloaded: %t, with %d units installed:\n%s", reloaded, len(test.installed), log)
+			}
+			if h.exists("markers/bringup-complete") != test.wantErr {
+				t.Errorf("the markers are kept only when the teardown fails (error %t):\n%s", test.wantErr, output)
+			}
+		})
+	}
+}
+
+// A deploy without a stock unit must reach the power follower's own removal path, so that a follower of an earlier
+// deploy (observe or enforce) does not keep acting on the same machine names. The host key follower and the pending
+// boot replay are configured on every deploy and remove themselves there.
+func TestDeployConfiguresTheFollowersWithoutAStockUnitToo(t *testing.T) {
+	content, err := assets.ReadFile("assets/dsx-site.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(content)
+	for _, call := range []string{
+		`  as_operator bash "$ASSETS/configure-dsx-dpu-power-follow.sh" "$STOCK_DPU_BMC_POWER_FOLLOW" $STOCK_DPU_BMC_UNITS` + "\n",
+		`  as_operator bash "$ASSETS/configure-dsx-dpu-host-key-follow.sh"` + "\n",
+		`  as_operator bash "$ASSETS/configure-dsx-pending-boot-replay.sh" install` + "\n",
+	} {
+		at := strings.Index(script, call)
+		if at < 0 {
+			t.Errorf("the deploy does not run, as a statement of its own: %s", call)
+			continue
+		}
+		before := strings.TrimRight(script[:at], "\n")
+		if previous := before[strings.LastIndex(before, "\n")+1:]; strings.HasSuffix(previous, "||") || strings.HasSuffix(previous, "&&") {
+			t.Errorf("the call is guarded by %q: a deploy without a stock unit would skip its removal path", previous)
+		}
+	}
+}

@@ -24,6 +24,11 @@ func BuildVMImages(req vmtypes.ImageBuildConfig) (vmtypes.ImageBuildResult, erro
 
 func (c Client) BuildVMImages(req vmtypes.ImageBuildConfig) (vmtypes.ImageBuildResult, error) {
 	result := vmtypes.ImageBuildResult{}
+	bmc, err := req.DPUBMC.NormalizeFRURevision()
+	if err != nil {
+		return result, err
+	}
+	req.DPUBMC = bmc
 	if err := ValidateWorkingDirectory(req.WorkingDirectory); err != nil {
 		return result, err
 	}
@@ -98,6 +103,9 @@ func (c Client) BuildVMImages(req vmtypes.ImageBuildConfig) (vmtypes.ImageBuildR
 		chartVersion = "1.0.0"
 	}
 	config := map[string]any{"working_directory": req.WorkingDirectory, "source_path": req.SourcePath, "scout_binary_path": req.ScoutBinaryPath, "registry": req.Registry, "image_tag": req.ImageTag, "chart_version": chartVersion, "pod_cidr": "10.1.0.0/16", "pxe_artifact_base_image": req.Registry + "/nico:" + req.ImageTag, "host_pxe_artifact_image": req.Registry + "/boot-artifacts-x86_64:" + req.ImageTag, "cni_artifacts_directory": "", "kubectl_path": "/snap/microk8s/current/kubectl", "kubeconfig_path": filepath.Join(req.WorkingDirectory, "unused-kubeconfig")}
+	if req.DPUBMC.Selected() {
+		config["dpu_bmc"] = req.DPUBMC
+	}
 	config["dpu_boot_diagnostics"] = bootDiagnostics
 	if req.DPUMemoryMiB != 0 {
 		config["dpu_memory_mib"] = req.DPUMemoryMiB
@@ -156,6 +164,9 @@ if ! cmp -s "$vm_source" "$working/bin/vm"; then
 fi
 test -x %s
 %s
+vm_metadata=$(go version -m "$working/bin/vm" 2>/dev/null || true)
+DANTE_VM_SDK_MODULE=$(awk '$1 == "mod" {print $2; exit}' <<<"$vm_metadata")
+export DANTE_VM_SDK_MODULE
 python3 "$snapshot/dante/configure.py" "$runtime" "$snapshot" </dev/null
 source "$runtime/environment"
 export DANTE_DPF_RUNTIME="$runtime"

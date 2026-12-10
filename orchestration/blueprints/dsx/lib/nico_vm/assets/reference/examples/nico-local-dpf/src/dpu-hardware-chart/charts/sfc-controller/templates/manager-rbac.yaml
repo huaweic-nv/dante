@@ -16,7 +16,6 @@ rules:
   - create
   - patch
   - update
-rules:
 - apiGroups:
   - ""
   resources:
@@ -33,18 +32,8 @@ rules:
   - get
   - list
   - watch
-- apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
+# No coordination.k8s.io/leases grant: sfc-controller uses per-node sharding
+# (DaemonSet + node-local cache), not leader election.
 - apiGroups:
   - svc.dpu.nvidia.com
   resources:
@@ -93,6 +82,30 @@ rules:
   - serviceinterfaces/status
   verbs:
   - patch
+- apiGroups:
+  - svc.dpu.nvidia.com
+  resources:
+  - nodeserviceinterfaces
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - svc.dpu.nvidia.com
+  resources:
+  - nodeserviceinterfaces/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - svc.dpu.nvidia.com
+  resources:
+  - nodeserviceinterfaces/finalizers
+  verbs:
+  - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

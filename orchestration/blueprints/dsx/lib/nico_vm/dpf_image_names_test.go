@@ -20,7 +20,7 @@ func TestDPFImageInventoryPreservesSourceNamesAndRoleTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if support[0].Reference != "nvcr.io/org/team/bmc-mock:nico-local-25655bd50523-vm-inputs"+bmcDigest || !strings.HasPrefix(support[1].Reference, "nvcr.io/org/team/nico-local-ovs-cni:0.0.1-inputs") {
+	if support[0].Reference != "nvcr.io/org/team/bmc-mock:nico-local-018bb3322d3c-vm-inputs"+bmcDigest || !strings.HasPrefix(support[1].Reference, "nvcr.io/org/team/nico-local-ovs-cni:0.0.1-inputs") {
 		t.Fatalf("wrong support source names: %+v", support)
 	}
 	images, err := DPFPXEImageInventory(DPFBuildPXEImagesRequest{Architecture: "arm64", Tag: "source", ImageRegistry: config})

@@ -63,8 +63,9 @@ spec:
             description: ServiceInterfaceSpec defines the desired state of ServiceInterface
             properties:
               interfaceType:
-                description: The interface type ("vlan", "physical", "pf", "vf", "ovn",
-                  "patch", "service")
+                description: |-
+                  The interface type ("vlan", "physical", "pf", "vf", "ovn", "patch",
+                  "service")
                 enum:
                 - vlan
                 - physical
@@ -80,8 +81,10 @@ spec:
               ovn:
                 description: |-
                   The OVN definition
-                  Deprecated: This field is deprecated and will be removed with v26.10.0.
-                  Migrate to interfaceType="patch" with spec.patch.peerBridge and spec.patch.peerPatchName instead.
+
+                  Deprecated: This field is deprecated and will be removed with v31.0.0.
+                  Migrate to interfaceType="patch" with spec.patch.peerBridge and
+                  spec.patch.peerPatchName instead.
                 properties:
                   externalBridge:
                     default: br-ovn
@@ -93,22 +96,25 @@ spec:
                 properties:
                   peerBridge:
                     description: |-
-                      PeerBridge is the name of the bridge to which the patch port is connected.
-                      This bridge must be created before the ServiceInterface is created.
+                      PeerBridge is the name of the bridge to which the patch port is
+                      connected. This bridge must be created before the ServiceInterface is
+                      created.
                     type: string
                   peerExternalIDs:
                     additionalProperties:
                       type: string
-                    description: PeerExternalIDs are the external IDs used to identify
-                      the peer patch port.
+                    description: |-
+                      PeerExternalIDs are the external IDs used to identify the peer patch
+                      port.
                     type: object
                   peerPatchName:
                     description: |-
-                      PeerPatchName is the name of the patch port on the peer bridge.
-                      If not set, it is auto-generated in the format: `p_<bridgeA>_to_<bridgeB>_<hash>`
-                      where bridge names have hyphens removed and `<hash>` is an 8-character FNV-1a hash
-                      derived from the ServiceInterface's namespace/name.
-                      Example: p_brovn_to_brsfc_7aea60f7 (for bridges br-ovn and br-sfc).
+                      PeerPatchName is the name of the patch port on the peer bridge. If not
+                      set, it is auto-generated in the format:
+                      `p_<bridgeA>_to_<bridgeB>_<hash>` where bridge names have hyphens removed
+                      and `<hash>` is an 8-character FNV-1a hash derived from the
+                      ServiceInterface's namespace/name. Example: p_brovn_to_brsfc_7aea60f7
+                      (for bridges br-ovn and br-sfc).
                     type: string
                 required:
                 - peerBridge
@@ -116,8 +122,50 @@ spec:
               pf:
                 description: The PF definition
                 properties:
+                  nicSelector:
+                    description: NICSelector defines the NIC selected for the PF interface
+                    properties:
+                      controllerNumber:
+                        description: |-
+                          ControllerNumber specifies the controller number that will be used to
+                          find the matching representor on the DPU. A value of 0 targets the local
+                          controller, >=1 targets external controllers with the specified number.
+                          If unspecified controller number 1 is used. In case of a DPU/NIC with
+                          socket direct or MultiHost, the user should specify the controller
+                          number explicitly
+                        format: int32
+                        maximum: 255
+                        minimum: 0
+                        type: integer
+                      pci:
+                        description: PCI is the PCI selector. valid only for selector
+                          type pci
+                        properties:
+                          address:
+                            description: Address is the PCI address of any of the
+                              NIC's Embedded CPU PFs (ECPFs)
+                            pattern: ^[0-9a-f]{4}:[0-9a-f]{2}:[0-1][0-9a-f]\.[0-7]{1}$
+                            type: string
+                        required:
+                        - address
+                        type: object
+                      type:
+                        description: Type is the type of selector to be used to identify
+                          the NIC.
+                        enum:
+                        - dpu
+                        - pci
+                        type: string
+                    required:
+                    - type
+                    type: object
+                    x-kubernetes-validations:
+                    - message: for type=pci, pci must be set
+                      rule: (self.type == 'dpu') || (self.type == 'pci' && has(self.pci))
                   pfID:
                     description: The PF ID
+                    maximum: 255
+                    minimum: 0
                     type: integer
                   virtualNetwork:
                     description: VirtualNetwork is the VirtualNetwork name in the
@@ -150,8 +198,9 @@ spec:
                     type: string
                   network:
                     description: |-
-                      Network is the Network Attachment Definition in the form of "namespace/name"
-                      or just "name" if the namespace is the same as the ServiceInterface.
+                      Network is the Network Attachment Definition in the form of
+                      "namespace/name" or just "name" if the namespace is the same as the
+                      ServiceInterface.
                     type: string
                   serviceID:
                     description: ServiceID is the DPU Service Identifier
@@ -173,14 +222,58 @@ spec:
               vf:
                 description: The VF definition
                 properties:
+                  nicSelector:
+                    description: NICSelector defines the NIC selected for the VF interface
+                    properties:
+                      controllerNumber:
+                        description: |-
+                          ControllerNumber specifies the controller number that will be used to
+                          find the matching representor on the DPU. A value of 0 targets the local
+                          controller, >=1 targets external controllers with the specified number.
+                          If unspecified controller number 1 is used. In case of a DPU/NIC with
+                          socket direct or MultiHost, the user should specify the controller
+                          number explicitly
+                        format: int32
+                        maximum: 255
+                        minimum: 0
+                        type: integer
+                      pci:
+                        description: PCI is the PCI selector. valid only for selector
+                          type pci
+                        properties:
+                          address:
+                            description: Address is the PCI address of any of the
+                              NIC's Embedded CPU PFs (ECPFs)
+                            pattern: ^[0-9a-f]{4}:[0-9a-f]{2}:[0-1][0-9a-f]\.[0-7]{1}$
+                            type: string
+                        required:
+                        - address
+                        type: object
+                      type:
+                        description: Type is the type of selector to be used to identify
+                          the NIC.
+                        enum:
+                        - dpu
+                        - pci
+                        type: string
+                    required:
+                    - type
+                    type: object
+                    x-kubernetes-validations:
+                    - message: for type=pci, pci must be set
+                      rule: (self.type == 'dpu') || (self.type == 'pci' && has(self.pci))
                   parentInterfaceRef:
                     description: The parent interface reference
                     type: string
                   pfID:
                     description: The PF ID
+                    maximum: 255
+                    minimum: 0
                     type: integer
                   vfID:
                     description: The VF ID
+                    maximum: 255
+                    minimum: 0
                     type: integer
                   virtualNetwork:
                     description: VirtualNetwork is the VirtualNetwork name in the
@@ -212,10 +305,8 @@ spec:
             - interfaceType
             type: object
             x-kubernetes-validations:
-            - message: '`for interfaceType=vlan, vlan must be set; for interfaceType=pf,
-                pf must be set; for interfaceType=vf, vf must be set; for interfaceType=physical,
-                physical must be set; for interfaceType=service, service must be set;
-                for interfaceType=patch, patch must be set`'
+            - messageExpression: '''for interfaceType='' + self.interfaceType + '',
+                '' + self.interfaceType + '' must be set'''
               rule: (self.interfaceType == 'vlan' && has(self.vlan)) || (self.interfaceType
                 == 'pf' && has(self.pf)) || (self.interfaceType == 'vf' && has(self.vf))
                 || (self.interfaceType == 'physical' && has(self.physical)) || (self.interfaceType
@@ -282,12 +373,15 @@ spec:
                   type: object
                 type: array
               observedGeneration:
-                description: ObservedGeneration records the Generation observed on
-                  the object the last time it was patched.
+                description: |-
+                  ObservedGeneration records the Generation observed on the object the last
+                  time it was patched.
                 format: int64
                 type: integer
             type: object
         type: object
+    selectableFields:
+    - jsonPath: .spec.node
     served: true
     storage: true
     subresources:

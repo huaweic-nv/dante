@@ -13,7 +13,7 @@ Package runtime artifacts from a completed `build-nico-vm-images` workspace. The
 | `local` | `true` | Run on the DANTE runner; false executes on the configured SSH target with target-local paths |
 | `working_directory` | `unset` | Existing build-nico-vm-images workspace on the selected build host; runtime must not be activated |
 | `image_registry` | `unset` | Published PXE and stock CNI inputs; inherits global image_registry |
-| `artifact_cache` | `false` | Reuse input-addressed PXE/CNI and vmctl caches; publish missing entries only when image_registry.artifact_publish is true |
+| `artifact_cache` | `false` | Reuse input-addressed PXE/CNI and vmctl caches; publish missing entries only when image_registry.artifact_publish is true. Requires a `vm` with the `artifacts` command; a vmctl built from public source has none, so keep this `false` with `vm_source_revision`. |
 
 ```yaml
 global:

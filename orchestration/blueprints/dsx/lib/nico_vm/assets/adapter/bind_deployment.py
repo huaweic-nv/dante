@@ -9,12 +9,21 @@ import shlex
 import sys
 
 
+def dpu_bmc_settings(config):
+    bmc = config.get("dpu_bmc")
+    if bmc is None:
+        return None
+    return {"large_writes": False, "enable_proxy": False, **bmc}
+
+
 def bind(runtime, requested):
     recorded = json.loads((runtime / 'config.json').read_text())
     for key in ('working_directory', 'registry', 'image_tag', 'chart_version',
                 'scout_binary_path', 'pxe_artifact_base_image', 'pod_cidr'):
         if recorded[key] != requested[key]:
             raise ValueError(f'{key} differs from the VM artifact build; prepare matching artifacts first')
+    if dpu_bmc_settings(requested) != dpu_bmc_settings(recorded):
+        raise ValueError("dpu_bmc differs from the VM artifact build")
     diagnostics = requested.get('dpu_boot_diagnostics', False)
     recorded_diagnostics = recorded.get('dpu_boot_diagnostics', False)
     if type(diagnostics) is not bool or type(recorded_diagnostics) is not bool:

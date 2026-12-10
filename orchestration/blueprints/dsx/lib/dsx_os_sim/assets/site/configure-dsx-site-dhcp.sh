@@ -20,6 +20,12 @@ host_interface() {
     python3 -c 'import json,sys; print(json.load(sys.stdin)["host_interface"])'
 }
 
+# A stock DPU BMC (stock_dpu_bmc.units) has no bootstrap address file: this DHCP gives its management MAC the unit's
+# bootstrap address. Its lease is short, so that after handoff-dsx-dhcp.sh relays the network to NICo the firmware
+# asks again within minutes and NICo's DHCP sees it, without anything reaching into the firmware.
+readonly stock_units=" ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} "
+stock_lease() { [[ $stock_units != *" $1 "* ]] || printf ',5m'; }
+
 temporary=$(mktemp)
 trap 'rm -f -- "$temporary"' EXIT
 install_config() {
@@ -79,7 +85,7 @@ dhcp-host=02:00:00:02:00:02,10.44.0.23
 dhcp-host=02:00:00:01:00:01,10.44.1.11
 dhcp-host=02:00:00:01:00:03,10.44.1.12
 dhcp-host=02:00:00:01:00:04,10.44.1.14
-dhcp-host=02:00:00:02:00:01,10.44.1.21
+dhcp-host=02:00:00:02:00:01,10.44.1.21$(stock_lease dhs)
 dhcp-host=02:00:00:02:00:03,10.44.1.22
 dhcp-host=02:00:00:02:00:04,10.44.1.24
 EOF
@@ -98,15 +104,15 @@ dhcp-boot=tag:dh,tag:ipxe,tag:!efi-arm64,boot.ipxe,dsx-pxe,10.45.0.1
 dhcp-boot=tag:dh,tag:!ipxe,tag:efi-arm64,ipxe-arm64.efi,dsx-pxe,10.45.0.1
 dhcp-boot=tag:dh,tag:!ipxe,tag:!efi-arm64,undionly.kpxe,dsx-pxe,10.45.0.1
 dhcp-host=02:00:00:03:00:02,10.45.0.33
-dhcp-host=02:00:00:03:00:01,10.45.1.31
+dhcp-host=02:00:00:03:00:01,10.45.1.31$(stock_lease dh)
 dhcp-host=02:00:00:03:00:03,10.45.1.32
 dhcp-host=02:00:00:03:00:04,10.45.1.34
 dhcp-host=02:00:00:04:00:02,10.45.0.43
-dhcp-host=02:00:00:04:00:01,10.45.1.41
+dhcp-host=02:00:00:04:00:01,10.45.1.41$(stock_lease dh2)
 dhcp-host=02:00:00:04:00:03,10.45.1.42
 dhcp-host=02:00:00:04:00:04,10.45.1.44
 dhcp-host=02:00:00:05:00:02,10.45.0.53
-dhcp-host=02:00:00:05:00:01,10.45.1.51
+dhcp-host=02:00:00:05:00:01,10.45.1.51$(stock_lease dh3)
 dhcp-host=02:00:00:05:00:03,10.45.1.52
 dhcp-host=02:00:00:05:00:04,10.45.1.54
 EOF

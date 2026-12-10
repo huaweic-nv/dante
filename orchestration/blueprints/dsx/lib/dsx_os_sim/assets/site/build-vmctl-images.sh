@@ -356,6 +356,11 @@ EOF
     for file in run-bmc.sh first-boot.sh vm-nico-bmc.service; do
       copy_guest "$key" "$port" "$known_hosts" "$hardware_dir/nico-local/bmc/$file" "/tmp/$file"
     done
+    # vmctl-library's factory reset network service and the drop-in that hangs it off vm-nico-bmc.service.
+    for file in reset-network.sh vm-bmc-reset-network.service; do
+      copy_guest "$key" "$port" "$known_hosts" "$hardware_dir/nico-local/bmc/$file" "/tmp/$file"
+    done
+    copy_guest "$key" "$port" "$known_hosts" "$script_dir/vm-nico-bmc-reset-network.conf" /tmp/vm-nico-bmc-reset-network.conf
     copy_guest "$key" "$port" "$known_hosts" "$bmc_virsh" /tmp/vm-bmc-virsh
     copy_guest "$key" "$port" "$known_hosts" "$bmc_image_archive" /tmp/bmc-image.oci.tar
     validate_package_lock "$script_dir/ubuntu-bmc.packages"

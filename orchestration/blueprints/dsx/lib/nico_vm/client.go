@@ -23,16 +23,19 @@ var runtimePackages = []string{
 	"qemu-system-x86", "qemu-system-arm", "qemu-efi-aarch64", "qemu-utils", "ipxe-qemu", "iproute2", "openssh-client",
 	"acl", "util-linux", "wireguard-tools", "apparmor", "ovmf", "xorriso",
 	"qemu-user-static", "gcc-aarch64-linux-gnu", "ca-certificates", "curl", "gpg", "jq", "kmod", "udev", "make", "patch",
-	"golang-go",
+	"golang-go", "git",
 	"python3-yaml", "python3-tomli", "ripgrep", "openssl", "iptables", "skopeo",
 	"build-essential", "meson", "ninja-build", "pkg-config", "python3-venv",
 	"libglib2.0-dev", "libpixman-1-dev", "zlib1g-dev", "libfdt-dev", "libslirp-dev", "xz-utils",
 	// clang and lld-link build the RShim EFI loader (devices/rshim/bootmedia/loader/build.sh).
 	"clang", "lld",
+	// zstd decompresses the host image export of newer vmctl for the stock BFB publisher (adapter/stock_bfb.py).
+	"zstd",
 }
 
 var retainedRuntimePackages = map[string]struct{}{
 	"ca-certificates": {},
+	"git":             {},
 	"iproute2":        {},
 	"udev":            {},
 	"util-linux":      {},
@@ -78,8 +81,14 @@ func (c Client) Install(req InstallRequest) (InstallResult, error) {
 	req.LocalVMBinaryPath = strings.TrimSpace(req.LocalVMBinaryPath)
 	req.RemoteVMBinaryPath = strings.TrimSpace(req.RemoteVMBinaryPath)
 	req.RemoteVMSourcePath = strings.TrimSpace(req.RemoteVMSourcePath)
+	req.VMSourceRevision = strings.ToLower(strings.TrimSpace(req.VMSourceRevision))
+	if req.VMSourceRevision != "" {
+		if b, err := hex.DecodeString(req.VMSourceRevision); err != nil || len(b) != 20 {
+			return InstallResult{}, fmt.Errorf("vm_source_revision must be a full 40-character commit SHA")
+		}
+	}
 	sources := 0
-	for _, value := range []string{req.LocalVMBinaryPath, req.RemoteVMBinaryPath, req.RemoteVMSourcePath} {
+	for _, value := range []string{req.LocalVMBinaryPath, req.RemoteVMBinaryPath, req.RemoteVMSourcePath, req.VMSourceRevision} {
 		if strings.TrimSpace(value) != "" {
 			sources++
 		}
@@ -1084,8 +1093,43 @@ fi
 `, shellQuote(vmBinary), nativeQEMUDropInName)
 }
 
+const vmSourceRepository = "https://github.com/dsx-ai-factory/vmctl.git"
+
+// Build in a private checkout on the target filesystem so failed fetches and
+// builds leave the previously installed executable intact.
+func pinnedVMBuildScript(revision, target, checksum string) string {
+	return fmt.Sprintf(`set -euo pipefail
+target=%s
+revision=%s
+expected=%s
+build=$(mktemp -d "$(dirname "$target")/.vm-source.XXXXXXXX")
+trap 'rm -rf -- "$build"' EXIT
+git init -q "$build/source"
+cd "$build/source"
+git fetch --quiet --depth=1 --no-tags %s "$revision"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$revision"
+git checkout --quiet --detach FETCH_HEAD
+export GOWORK=off
+required_go=$(awk '$1 == "go" {print $2; exit}' go.mod)
+if ! module=$(go list -m -f '{{.Path}}'); then
+  echo "vmctl at $revision requires Go $required_go; install that toolchain or enable automatic toolchain selection with Go 1.21+ on the build host" >&2
+  exit 1
+fi
+go build -trimpath -ldflags "-X ${module}/internal/buildinfo.Revision=${revision}" -o "$build/vm" ./cmd/vm
+if [[ -n "$expected" ]]; then
+  printf '%%s  %%s\n' "$expected" "$build/vm" | sha256sum --check --status
+fi
+chmod 0755 "$build/vm"
+mv -f -- "$build/vm" "$target"
+`, shellQuote(target), shellQuote(revision), shellQuote(checksum), shellQuote(vmSourceRepository))
+}
+
 func (c Client) stageVMBinary(req InstallRequest, target string) error {
 	switch {
+	case req.VMSourceRevision != "":
+		if _, err := c.run(pinnedVMBuildScript(req.VMSourceRevision, target, strings.ToLower(strings.TrimSpace(req.VMBinarySHA256)))); err != nil {
+			return fmt.Errorf("build vmctl at %s: %w", req.VMSourceRevision, err)
+		}
 	case strings.TrimSpace(req.LocalVMBinaryPath) != "":
 		inputScript := fmt.Sprintf("set -euo pipefail; target=%s; temporary=\"${target}.tmp.$$\"; trap 'rm -f \"${temporary}\"' EXIT; install -d -m 0755 \"$(dirname \"${target}\")\"; umask 022; dd of=\"${temporary}\" status=none; chmod 0755 \"${temporary}\"; mv -f \"${temporary}\" \"${target}\"", shellQuote(target))
 		command := "bash -c " + shellQuote(inputScript)
@@ -1416,6 +1460,8 @@ func markerValue(output, name string) string {
 
 func vmBinarySource(req InstallRequest) string {
 	switch {
+	case req.VMSourceRevision != "":
+		return vmSourceRepository + "@" + req.VMSourceRevision
 	case req.UseBundledVMBinary:
 		return "dante-bundled-binary"
 	case strings.TrimSpace(req.LocalVMBinaryPath) != "":

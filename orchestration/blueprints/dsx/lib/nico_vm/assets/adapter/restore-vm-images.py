@@ -49,6 +49,9 @@ def prepared_stack(stack, architecture="arm64"):
     for machine in result["vms"].values():
         image = machine.get("image")
         tag = image.get("tag") if isinstance(image, dict) else image
+        if (machine.get("board", {}).get("type") == "bluefield3-bmc"
+                and isinstance(tag, str) and tag.startswith("nico-local/bf3-rw-flash:")):
+            continue  # The vendor flash recipe is built locally with the stack.
         if tag not in tags_for(architecture).values():
             raise ValueError("stack image is outside the published NICo VM catalog: " + str(tag))
         machine["image"] = tag

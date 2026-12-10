@@ -15,9 +15,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -377,5 +379,213 @@ func TestInstallStockAppendsTheSuffixWithinTheLimit(t *testing.T) {
 	}
 	if err := b.installStock(bytes.Repeat([]byte("#"), maxInstallCfgBytes), nonce); err == nil {
 		t.Fatal("a bf.cfg over the installer limit was staged")
+	}
+}
+
+// On a site with a stock DPU BMC, DPF's bf.cfg carries the virtual-board suffix already (NICo's
+// extra_bfcfg_parameters): the proxy adds the install nonce and no second copy of the suffix.
+func TestInstallStockLeavesABfCfgThatCarriesTheSuffix(t *testing.T) {
+	dir := t.TempDir()
+	suffix := filepath.Join(dir, "suffix")
+	suffixText := "\n" + suffixMarker + " (appended by the DPU BMC proxy).\ndevice=/dev/vda\n"
+	if err := os.WriteFile(suffix, []byte(suffixText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vm := filepath.Join(dir, "vm")
+	if err := os.WriteFile(vm, []byte("#!/bin/sh\ncat >/dev/null\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := newMediaStore(filepath.Join(dir, "media"), "http://10.45.1.1:18600", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &bmc{config: bmcConfig{Name: "dh-dpu-bmc"}, media: store, stateDir: dir,
+		stock: &stockInstall{BFB: "x", BFBSHA256: strings.Repeat("a", 64), Suffix: suffix, VM: vm}}
+	nonce := strings.Repeat("1", 32)
+	dpf := "UPDATE_ATF_UEFI=yes" + suffixText + "bfb_modify_os()\n{\n}\n"
+	if err := b.installStock([]byte(dpf), nonce); err != nil {
+		t.Fatal(err)
+	}
+	staged, _ := filepath.Glob(filepath.Join(dir, "media", "*.cfg"))
+	if len(staged) != 1 {
+		t.Fatalf("%d staged bf.cfg files, want 1", len(staged))
+	}
+	body, _ := os.ReadFile(staged[0])
+	if string(body) != dpf+"DSX_SITE_INSTALL_NONCE="+nonce+"\n" {
+		t.Fatalf("staged bf.cfg %q", body)
+	}
+	if strings.Count(string(body), suffixMarker) != 1 {
+		t.Fatal("the suffix is in the staged bf.cfg twice")
+	}
+}
+
+func TestCarriesSuffixMatchesTheMarkerAtALineStart(t *testing.T) {
+	for _, test := range []struct {
+		text string
+		want bool
+	}{
+		{suffixMarker + " (appended).\ndevice=/dev/vda\n", true},
+		{"UPDATE_DPU_OS=yes\n" + suffixMarker + ".\n", true},
+		{"UPDATE_DPU_OS=yes\n", false},
+		{"echo '" + suffixMarker + "'\n", false},
+		{"UPDATE_DPU_OS=yes\n  " + suffixMarker + " indented\n", false},
+		{"", false},
+	} {
+		if got := carriesSuffix([]byte(test.text)); got != test.want {
+			t.Errorf("carriesSuffix(%q) = %v, want %v", test.text, got, test.want)
+		}
+	}
+}
+
+// A site whose DPF units all have stock BMCs configures no BMC: the proxy still serves the pinned BFB to DPF.
+func TestRunServesTheBFBWithoutAnyBMC(t *testing.T) {
+	dir := t.TempDir()
+	bfb := filepath.Join(dir, "stock.bfb")
+	if err := os.WriteFile(bfb, []byte("bfb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	suffix := filepath.Join(dir, "suffix")
+	if err := os.WriteFile(suffix, []byte("device=/dev/vda\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := probe.Addr().String()
+	probe.Close()
+	digest := strings.Repeat("a", 64)
+	cfg := config{StateDir: filepath.Join(dir, "state"), MediaListen: address, BFBClients: []string{"127.0.0.0/8"},
+		BFBName: "stock.bfb", Stock: &stockInstall{BFB: bfb, BFBSHA256: digest, Suffix: suffix, VM: "/bin/false"}}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- run(path) }()
+	url := "http://" + address + "/bfb/" + digest + "/stock.bfb"
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case err := <-failed:
+			t.Fatalf("run ended: %v", err)
+		default:
+		}
+		response, err := http.Get(url)
+		if err == nil {
+			response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s: HTTP %d", url, response.StatusCode)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the media server did not answer: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// The install script decides "this install's DPU is ready" from bfb-install's output and from its own later reads
+// of the RShim log. Each case gives the script what it received: the output, then the reads in order, and the read
+// at which it must report ready (0: on the output alone; -1: never).
+//
+// From captured install logs: the output of a first install ends with the install's own lines up to "Rebooting...",
+// and the reads after it hold only what the installed OS wrote ("Linux up", "DPU is ready"); the output of a repeat
+// install of the same DPU holds only the lines of the previous OS's boots, "DPU is ready" among them, and no line
+// of the new install. Not captured, and assumed: on a repeat install the new install's lines appear in the reads
+// after bfb-install has returned. The cases cover both ways a read may behave, returning the whole log each time or
+// only the lines written since the last read.
+func TestInstallScriptWaitsForItsOwnInstallsReadyLine(t *testing.T) {
+	lines := func(parts ...[]string) string {
+		text := ""
+		for _, part := range parts {
+			for _, line := range part {
+				text += " INFO[MISC]: " + line + "\n"
+			}
+		}
+		return text
+	}
+	banner := "Checking if local host has root access...\nChecking if rshim driver is running locally...\n" +
+		"Pushing bfb + cfg\nCollecting BlueField booting status. Press Ctrl+C to stop…\n"
+	install := []string{"System Off", "Ubuntu installation started", "Changing the default password for user ubuntu",
+		"Running bfb_modify_os from bf.cfg", "Ubuntu installation completed", "Running bfb_custom_action1 from bf.cfg",
+		"Running pre_bmc_components_update from bf.cfg", "Installation finished", "Rebooting..."}
+	booted := []string{"Linux up", "DPU is ready"}
+	rebooted := []string{"Linux up", "DPU is ready", "System Off", "Linux up", "DPU is ready"}
+	earlier := []string{"Linux up", "DPU is ready", "System Off", "Linux up", "DPU is ready", "Linux up", "DPU is ready",
+		"System Off", "Linux up", "DPU is ready"}
+	for _, test := range []struct {
+		name   string
+		output string
+		reads  []string
+		ready  int
+	}{
+		{"captured: a first install; the reads hold only the installed OS's lines", banner + lines(install),
+			[]string{"", lines(booted[:1]), lines(booted), lines(rebooted)}, 3},
+		{"captured: a repeat install whose output holds only the previous OS's lines", banner + lines(earlier),
+			[]string{"", ""}, -1},
+		{"assumed: a repeat install completes, each read returning the whole log", banner + lines(earlier),
+			[]string{"", lines(install[:2]), lines(install[:5]), lines(install), lines(install, booted[:1]),
+				lines(install, booted)}, 6},
+		{"assumed: a repeat install completes, each read returning only new lines", banner + lines(earlier),
+			[]string{"", lines(install[:2]), lines(install[2:5]), lines(install[5:]), lines(booted[:1]),
+				lines(booted[1:])}, 6},
+		{"assumed: a repeat install completes and the previous OS's lines stay in the log", banner + lines(earlier),
+			[]string{lines(earlier), lines(earlier, install[:4]), lines(earlier, install),
+				lines(earlier, install, booted)}, 4},
+		{"a first install whose output already runs to the installed OS's ready line", banner + lines(install, booted),
+			nil, 0},
+		{"a repeat install whose output holds the previous OS's lines and then the whole install",
+			banner + lines(earlier, install), []string{"", lines(booted)}, 2},
+		{"a first install that is still running when bfb-install returns", banner + lines(install[:4]),
+			[]string{lines(install[4:7]), lines(install[7:]), lines(booted)}, 3},
+	} {
+		directory := t.TempDir()
+		log, last := filepath.Join(directory, "log"), filepath.Join(directory, "last")
+		check := func() bool {
+			return exec.Command("sh", "-c", installReadyFunction+`dsx_install_ready "$1" "$2"`, "sh", log, last).Run() == nil
+		}
+		// As the script: the log starts as bfb-install's output, which is also the first "read"; each later read
+		// replaces the latest read and is appended to the log.
+		if err := os.WriteFile(log, []byte(test.output), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(last, []byte(test.output), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ready := -1
+		if check() {
+			ready = 0
+		}
+		for index := 0; ready < 0 && index < len(test.reads); index++ {
+			if err := os.WriteFile(last, []byte(test.reads[index]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.WriteString(test.reads[index]); err != nil {
+				t.Fatal(err)
+			}
+			file.Close()
+			if check() {
+				ready = index + 1
+			}
+		}
+		if ready != test.ready {
+			t.Errorf("%s: ready at read %d, want %d", test.name, ready, test.ready)
+		}
+	}
+	for _, part := range []string{installReadyFunction, `cp "$log" "$last"`, `until dsx_install_ready "$log" "$last"; do`,
+		`cat /dev/rshim0/misc >"$last"`, `cat "$last" >>"$log"`} {
+		if !strings.Contains(bmcInstallScript, part) {
+			t.Fatalf("the install script lacks %q", part)
+		}
 	}
 }

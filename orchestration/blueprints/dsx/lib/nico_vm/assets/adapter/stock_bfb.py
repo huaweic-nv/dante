@@ -9,7 +9,11 @@ import json
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import sys
+import tempfile
+
+import yaml
 
 sys.dont_write_bytecode = True
 
@@ -177,11 +181,24 @@ timeout 60s sh -c 'until test -c /dev/rshim0/boot; do sleep 1; done'
 systemctl enable --now vm-nico-rshim-proxy.service
 '''
     first_boot.write_text(text)
+    board_config = config.get('dpu_bmc')
+    board = None
+    if board_config is not None:
+        # Board-capable vmctl derives NIC capacity from its PCI topology.
+        stack['vms']['nico-local-dpf-tor'].pop('max_nic_slots', None)
+        board = load(source / 'dante/stock_dpu_bmc.py')
     for number in range(1, 4):
         name = f'rshim-{number}'
         network = f'nico-local-dpf-tmfifo-{number}'
-        stack['devices'][name] = {'build': str(source / 'devices/rshim')}
         stack['networks'][network] = {'mtu': 1500}
+        dpu = stack['vms'][f'nico-local-dpf-dpu-{number}']
+        dpu['devices']['rshim'] = {'source': name, 'port': 'chip'}
+        dpu['nics'].append({'network': network, 'mac': '02:00:00:00:00:01'})
+        dpu['memory_mib'] = dpu_memory
+        if board:
+            board.attach(stack, runtime, board_config, number, network, pin["versions"])
+            continue
+        stack['devices'][name] = {'build': str(source / 'devices/rshim')}
         bmc_vm = stack['vms'][f'nico-local-dpf-dpu-bmc-{number}']
         if bmc_vm.get('arch', 'host') not in ('aarch64', 'arm64', 'host'):
             raise ValueError('stock BFB provisioning requires native ARM64 KVM')
@@ -194,23 +211,52 @@ systemctl enable --now vm-nico-rshim-proxy.service
             'BMC_DPU_BSP_FIRMWARE': pin['versions']['bsp'],
             'BMC_DPU_UEFI_FIRMWARE': pin['versions']['uefi'],
         }.items()})
-        dpu = stack['vms'][f'nico-local-dpf-dpu-{number}']
-        dpu['devices']['rshim'] = {'source': name, 'port': 'chip'}
-        dpu['nics'].append({'network': network, 'mac': '02:00:00:00:00:01'})
-        dpu['memory_mib'] = dpu_memory
+
+
+def installed_dpu_public_key(runtime, state, vm):
+    cli = [str(vm), '--state-dir', str(state)]
+    commands = subprocess.check_output([*cli, 'stack', '--help'], text=True)
+    if not any(line.split()[:1] == ['identity'] for line in commands.splitlines()):
+        # The bundled vmctl predates per-stack identities.
+        public_key = state / 'ssh/identity.pub'
+        if not public_key.is_file():
+            raise ValueError('build a managed image before authorizing the installed DPU public key')
+        return public_key.read_text()
+
+    source = runtime / 'source'
+    stack = yaml.safe_load((source / 'examples/nico-local-dpf/vm.yaml').read_text())
+    name = stack['name']
+    manifest = runtime / 'identity-stack.yaml'
+    registrations = json.loads(subprocess.check_output([*cli, 'stack', 'list', '--format', 'json']))
+    for entry in registrations:
+        registration = entry.get('registration') or {}
+        if registration.get('name') == name:
+            if registration.get('source') not in (str(manifest), str(runtime / 'launch-vm.yaml')):
+                raise ValueError(f'refusing to use unrelated stack registration for {name}')
+            break
+    else:
+        # Format 0.1 supports image-only stacks. Bind the identity using the
+        # installed target image before DPF consumes the flavor or any guest boots.
+        tag = 'nico-local-dpf/dpu-target'
+        subprocess.run([*cli, 'image', 'inspect', tag], check=True, stdout=subprocess.DEVNULL)
+        manifest.write_text(yaml.safe_dump({
+            'version': '0.1', 'name': name,
+            'images': {tag: {'build': str(source / 'stock/examples/dpf/images/target')}},
+        }))
+        subprocess.run([*cli, 'stack', 'up', '-f', str(manifest)], check=True)
+    return subprocess.check_output([*cli, 'stack', 'identity', '--public', name], text=True)
 
 
 def authorize(runtime):
     source = runtime / 'source'
     profile = source / 'stock/examples/nico-local/rshim'
     config = json.loads((runtime / 'config.json').read_text())
-    public_key = Path(config['working_directory']) / 'state/ssh/identity.pub'
-    if not public_key.is_file():
-        raise ValueError('build a managed image before authorizing the installed DPU public key')
+    working = Path(config['working_directory'])
+    public_key = installed_dpu_public_key(runtime, working / 'state', working / 'bin/vm')
     path = runtime / 'native-doca-spec.json'
     flavor = prepare_flavor(source / 'stock', boot_diagnostics(config))
     auth = load(profile / 'authorize-flavor.py')
-    flavor = auth.authorize(flavor, public_key.read_text(), (profile / 'vsock-ssh.py').read_text())
+    flavor = auth.authorize(flavor, public_key, (profile / 'vsock-ssh.py').read_text())
     # Match the deployment registry rather than the standalone example's default.
     text = json.dumps(flavor).replace('192.168.50.250:32000/nico',
                                      '192.168.50.250:32000/' + config['registry'].split('/', 1)[1])
@@ -221,7 +267,26 @@ def publish(runtime, bfb):
     source = runtime / 'source'
     pin = json.loads((source / 'stock/examples/rshim/stock-bfb.json').read_text())
     publisher = load(source / 'stock/examples/nico-local/rshim/publish-stock-bfb.py')
-    publisher.publish(bfb, runtime / 'inputs/host-image.vmi', pin=pin)
+    host = runtime / 'inputs/host-image.vmi'
+    with host.open('rb') as stream:
+        zstd_export = stream.read(4) == bytes.fromhex('28 b5 2f fd')
+    if not zstd_export:
+        publisher.publish(bfb, host, pin=pin)
+        return
+
+    # The pinned publisher consumes gzip tar archives. Preserve the exported
+    # manifest and disk bytes when adapting newer vmctl exports.
+    if shutil.which('zstd') is None:
+        raise ValueError('the vmctl host image export is zstd-compressed; install the zstd package on this host')
+    with tempfile.TemporaryDirectory(dir=runtime / 'inputs') as temporary:
+        legacy = Path(temporary) / 'host-image.tar.gz'
+        with subprocess.Popen(['zstd', '-dc', '--', str(host)], stdout=subprocess.PIPE) as decoder:
+            with gzip.open(legacy, 'wb', compresslevel=1) as output:
+                shutil.copyfileobj(decoder.stdout, output, 1 << 20)
+            decoder.stdout.close()
+            if decoder.wait():
+                raise ValueError('failed to decompress vmctl host image export')
+        publisher.publish(bfb, legacy, pin=pin)
 
 
 if __name__ == '__main__':

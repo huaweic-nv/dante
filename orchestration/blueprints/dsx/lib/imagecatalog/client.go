@@ -33,7 +33,7 @@ func DefaultSources() map[string]types.Source {
 		"launch-layer":  {Repository: "https://github.com/dsx-ai-factory/nvicp.git", Revision: "v1.1.0-rc.11"},
 		"exchange":      {Repository: "https://github.com/NVIDIA/dsx-exchange.git", Revision: "v2.9.0"},
 		"nico":          {Repository: "https://github.com/NVIDIA/infra-controller.git", Revision: "b2a72e643609a8c188d06fb31ee2781c638d6bf8"},
-		"nico-vm-bmc":   {Repository: "https://github.com/dsx-ai-factory/infra-controller.git", Revision: "25655bd505236315190b5019dae3f826048e2042"},
+		"nico-vm-bmc":   {Repository: "https://github.com/dsx-ai-factory/infra-controller.git", Revision: "018bb3322d3c9cb58622e1cf01f0515e149f506e"},
 		"stratum":       {Repository: "https://github.com/NVIDIA/infrasim.git", Revision: "7e3296a19ec584055b52c52e4f5ea60454ee4361"},
 		"rms":           {Repository: "https://github.com/dsx-ai-factory/nv-rms.git", Revision: "5db9c6b3c3805a8549920111c097358d67b4c2c4"},
 		"rms-tests":     {Repository: "https://github.com/dsx-ai-factory/nv-rms.git", Revision: "9a8549cfb32297bbcfe2ade7a5bed5d9396acbdb"},

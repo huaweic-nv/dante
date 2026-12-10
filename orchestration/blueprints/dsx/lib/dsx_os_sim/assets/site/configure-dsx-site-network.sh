@@ -27,6 +27,18 @@ export_network() {
 # DSX_SITE_ROLES limits a rerun to some units (e.g. "dhs" after recreating it).
 readonly roles=" ${DSX_SITE_ROLES:-csc dhs dh dh2 dh3} "
 selected() { [[ $roles == *" ${1%%-*} "* ]]; }
+# stock_dpu_bmc.units: these units' DPU BMCs run stock BlueField-3 BMC firmware, which no vm shell reaches.
+readonly stock_units=" ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} "
+stock_bmc() { [[ $1 == *-dpu-bmc && $stock_units == *" ${1%-dpu-bmc} "* ]]; }
+# Stock firmware takes its bootstrap address from the site's DHCP (configure-dsx-site-dhcp.sh), not from a file
+# written here, and is 32-bit ARM under emulation: its first answer can take DSX_SITE_STOCK_DPU_BMC_BOOT_SECONDS.
+readonly stock_boot_seconds=${DSX_SITE_STOCK_DPU_BMC_BOOT_SECONDS:-1200}
+[[ $stock_boot_seconds =~ ^[1-9][0-9]*$ ]] || { echo "invalid DSX_SITE_STOCK_DPU_BMC_BOOT_SECONDS" >&2; exit 2; }
+slow=()
+# Ping attempts for one address: the usual 15, or the stock firmware's boot time for a stock DPU BMC.
+attempts() {
+  if [[ " ${slow[*]} " == *" $1 "* ]]; then echo $(((stock_boot_seconds + 1) / 2)); else echo 15; fi
+}
 # Hosts behind their DPUs (DANTE topology) have no admin NIC; NICo addresses them. DPF DPUs have no OS until DPF
 # installs the stock BFB, whose oob_net0 leases from NICo.
 blank_guest() {
@@ -42,6 +54,11 @@ reachable=(
 )
 configure_guest() {
   local guest=$1 interface=$2 mac=$3 cidr=$4 gateway=${5:-} dns=${6:-} route=${7:-}
+  if stock_bmc "$guest"; then
+    slow+=("${cidr%/*}")
+    printf 'guest %-14s %-8s %s (bootstrap DHCP lease)\n' "$guest" stock "$cidr"
+    return 0
+  fi
   if blank_guest "$guest"; then
     blank+=("${cidr%/*}")
     return 0
@@ -94,7 +111,7 @@ configure_oob_guest dh3-host-bmc enp1s0 02:00:00:05:00:04 10.45.1.54/24
 for address in "${reachable[@]}"; do
   [[ " ${blank[*]} " != *" $address "* ]] || continue
   # A guest can miss the first ping while its new address settles.
-  for attempt in {1..15}; do
+  for ((attempt = $(attempts "$address"); attempt > 0; attempt--)); do
     ping -c 1 -W 2 "$address" >/dev/null && continue 2
   done
   echo "guest $address is unreachable" >&2
@@ -108,7 +125,7 @@ bmc_and_dpu_addresses+=(10.45.1.41 10.45.1.42 10.45.1.44)
 bmc_and_dpu_addresses+=(10.45.1.51 10.45.1.52 10.45.1.54)
 for address in "${bmc_and_dpu_addresses[@]}"; do
   [[ " ${blank[*]} " != *" $address "* ]] || continue
-  for attempt in {1..15}; do
+  for ((attempt = $(attempts "$address"); attempt > 0; attempt--)); do
     "$vm" shell csc-host -- ping -c 1 -W 2 "$address" >/dev/null && continue 2
   done
   echo "csc-host cannot reach $address" >&2

@@ -77,6 +77,16 @@ task of the workflow runs. When the clone of vmctl or vmctl-library does not
 have the commit, for example a pull request head, the task fetches the commit
 by its SHA. The repository must allow this, as GitHub does.
 
+A vmctl commit with request-scoped recovery can leave a power-on that a BMC
+requested accepted but not carried out: the BMCs' own power-state reads keep
+cancelling the VM daemon's background launch. For such a commit the site
+installs a workaround, the `dsx-site-pending-boot-replay` timer. Every 20
+seconds it reads the site's hosts and DPUs with one `vm inspect`. A machine
+that is stopped with the same accepted boot on two passes gets one
+`vm start`, which replays that boot; each boot gets at most three. A machine
+that was powered off without a pending boot is never started. The dsx-site
+pin does not need the timer and does not get it.
+
 A pin keeps its catalog tag. A set commit that differs from the pin appears
 in full in the catalog tags of these artifacts:
 
@@ -165,6 +175,12 @@ These points are not measured:
 It is for machines of the site that have no clock of their own at boot, such
 as a BMC that runs vendor firmware and comes up at its firmware's build date.
 The site's simulated BMCs take their time from the host and do not need it.
+
+A site with stock DPU BMC firmware (`stock_dpu_bmc.units`) needs it: that
+firmware has no clock of its own at boot and comes up at its build date. Such
+a deploy turns the server on by itself. NICo's `ntp_servers` in the site
+configuration must then name the admin gateways so that NICo sets them on
+each BMC.
 
 With `site_ntp_server: true`, the topology stage does these steps after the
 host has its gateway addresses and before the BMC services start:
@@ -274,11 +290,122 @@ simulator run, the deploy stops before its first stage. Run
 | `host_container.name` | string | `dsx-site-host` | No | Container name on the host |
 | `host_container.image` | string | `localhost/dsx-site-host:24.04` | No | Image tag that the host builds from the embedded `Containerfile` |
 | `host_container.base_image` | string | `docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391` | No | Ubuntu 24.04 base image for the container build, pinned by digest |
+| `stock_dpu_bmc.units` | list of strings | `[]` | No | DPF units (`dhs`, `dh`, `dh2`, `dh3`) whose DPU BMC runs stock BlueField-3 BMC firmware. Empty keeps every DPU BMC simulated |
+| `stock_dpu_bmc.large_writes` | boolean | `true` | No | Use the 128 KiB USB RShim boot FIFO, the patched vendor RShim daemon and 128 KiB batched BFB downloads for faster BFB installs. `false` keeps the vendor daemon unchanged |
+| `stock_dpu_bmc.firmware_url` | string | `""` | With `units`, unless `firmware_file` or `firmware_host_file` is set | HTTPS URL of the BlueField-3 BMC firmware package (`bf3-bmc-fw.fwpkg`) that the simulator host downloads |
+| `stock_dpu_bmc.firmware_sha256` | string | `b6f4c7009afd049614ab8ac041ea9bdc8fa046117b2ab507b77b655dd6149bee` | No | SHA-256 of the firmware package |
+| `stock_dpu_bmc.firmware_file` | path | `""` | With `units`, unless `firmware_host_file` or `firmware_url` is set | Firmware package on the DANTE host, staged to the simulator host. Takes precedence over `firmware_url` |
+| `stock_dpu_bmc.firmware_host_file` | string | `""` | With `units`, unless `firmware_file` or `firmware_url` is set | Firmware package that is already on the simulator host, as an absolute path there. Used when `firmware_file` is empty, before `firmware_url` |
+| `stock_dpu_bmc.rshim_image` | string | `""` | No | Digest-pinned USB-capable RShim device package (`name@sha256:...`) for the stock units. Empty builds the RShim device from vmctl-library |
+| `stock_dpu_bmc.uefi_version` | string | `""` | No | UEFI version the stock units report for their DPU. Empty uses the version of the stock BFB the site installs |
+| `stock_dpu_bmc.bsp_version` | string | `""` | No | BSP version the stock units report for their DPU. Empty uses the version of the stock BFB the site installs |
 
 The target host comes from the workflow's `ssh` settings. Relative
 `tpm_ca_key_file` and `tpm_ca_cert_file` paths resolve from the directory of
 the workspace YAML. The four dsx-site tasks share the site parameters. Give
 each task the same values. The example workspace uses a YAML anchor for them.
+
+### Stock DPU BMC firmware
+
+`stock_dpu_bmc.units` names the DPF units whose DPU BMC is vmctl's
+`bluefield3-bmc` board booting the vendor BlueField-3 BMC firmware instead of
+the simulated BMC. The unit's RShim becomes that BMC's USB RShim, a BlueField
+FRU device answers the firmware's inventory requests, and the BMC keeps its
+OOB NIC and MAC. The CSC's own DPU is not DPF-provisioned and always keeps the
+simulated BMC. With no unit, the site is built exactly as without the setting.
+
+The `stock_dpu_bmc` settings are for one deploy. The site records the units,
+`large_writes`, the firmware SHA-256 and the reported versions. A later deploy
+with the same settings resumes. A deploy with other settings runs the
+`topology` stage again. If guests of the simulator run, the deploy stops
+before its first stage. Run `destroy-dsx-site` first.
+
+The setting needs the following:
+
+- A VM source with the `bluefield3-bmc` board and the USB RShim. The dsx-site
+  pins predate them, so with a unit named and neither `vmctl_revision` nor
+  `vmctl_library_revision` set, the site builds from a second pinned pair of
+  commits that has them. A site with no unit named builds from the same pins
+  as before. The second pair is temporary: it goes when the dsx-site pins
+  move. Setting one of the two revisions keeps the dsx-site pin for the other;
+  set both to build from other commits. The FRU device is vmctl-library's `bluefield-fru`:
+  the vmctl-library commit must have it, in the form that serves its network
+  inventory in areas sized to their text. The stage fails before it builds
+  anything when the device is missing or still serves fixed 3200-byte areas,
+  which the firmware does not read reliably.
+- The firmware package `bf3-bmc-fw.fwpkg` of BF-26.04-8, from
+  `stock_dpu_bmc.firmware_file`, `stock_dpu_bmc.firmware_host_file` or
+  `stock_dpu_bmc.firmware_url`. The host
+  verifies `stock_dpu_bmc.firmware_sha256` before it builds anything.
+- `mkfs.jffs2`, `unsquashfs`, `qemu-img` and PyYAML on the simulator host
+  (`mtd-utils`, `squashfs-tools`, `qemu-utils`, `python3-yaml`).
+- The site NTP server. A deploy with a stock unit turns `site_ntp_server` on
+  by itself, whatever the setting says. See [Site NTP server](#site-ntp-server).
+
+No `vm shell` reaches stock firmware, so the host treats a stock unit's DPU BMC
+differently from a simulated one:
+
+| Step | Simulated DPU BMC | Stock DPU BMC |
+| --- | --- | --- |
+| Bootstrap address | Written into the guest over `vm shell` | Leased from the site's bootstrap DHCP by the BMC's MAC, on a 5 minute lease |
+| Redfish service | Started over `vm shell` | Started by the firmware. The host waits for its TLS endpoint, up to `DSX_SITE_STOCK_DPU_BMC_BOOT_SECONDS` (default 1200) |
+| TLS identity | Certificate read from the guest and compared with the endpoint | Certificate and key made by the host and put into the BMC's writable flash before its first boot; the endpoint must present that certificate |
+| DHCP hand-off to NICo | Guest switched to DHCP over `vm shell` | Nothing. The short bootstrap lease makes the firmware ask NICo's DHCP within minutes |
+| Current address | The bootstrap address | Found by the BMC's MAC on its OOB network (`dsx-stock-dpu-bmc-address.sh`) |
+| SSH host key rotation | Rotated over `vm shell` | Not touched |
+| DPU's installed host key | Trusted by the DPU BMC proxy after its install | Read from the DPU's console by a timer (`dsx-site-dpu-host-key.timer`) |
+
+The certificate the host makes is a stock BMC's identity only until DPF
+provisions the unit's DPU. DPF then replaces the BMC's certificate with one
+from its own certificate authority, named after the BMC's address. The host
+cannot tell that certificate from another party's, so from then on
+`dsx-redfish-curl.sh`, `capture-dsx-bmc-certificates.sh` and
+`configure-dsx-bmc-auth.sh` refuse the BMC and say so. They never fall back to
+an unverified connection. After provisioning, the BMC's state is NICo's and
+DPF's to read. The health checks still pass: for a stock unit they only ask
+for the Redfish service root, without a credential, and check that the
+address is at the BMC's MAC.
+
+A stock BMC answers for itself. The site's DPU BMC proxy gives such a unit no
+listener, address translation, address follower or power follower, so DPF and
+NICo reach the BMC at its own address and nothing on the simulator host is in
+its TLS path. The proxy keeps serving the pinned BFB to DPF.
+
+The host BMC of a stock unit rejects the AC power cycle of the tray (HPE
+iLO's `AuxCycle`), which the host BMCs of the other units serve. A host BMC
+answers that cycle on the assumption that something else cuts the DPU's power
+while the host is off. The proxy's power follower does that for the units
+behind the proxy. A stock unit is outside it, and its own follower is installed
+in observe mode and changes nothing, so answering would report an AC power
+cycle that never reached the DPU. A NICo decommission of a stock unit's host
+therefore stops at the host power cycle. Serving the cycle there needs a real
+power cut for the unit's DPU.
+
+The BMC installs the BFB that DPF's registry serves with DPF's `bf.cfg`
+unchanged. The settings the virtual DPU board needs, which the proxy appends for
+a simulated BMC, must therefore be in that `bf.cfg` already. Deploy writes them
+as NICo's `[dpf]` `extra_bfcfg_parameters` to
+`state/dpf-bfcfg-extra-parameters.toml` under the site root. Put that line into
+the `[dpf]` table of the site config of each NICo before NICo starts:
+
+```bash
+python3 dpf-bfcfg/site-config-bfcfg.py apply carbide-api-site-config.toml \
+  state/dpu-bmc-proxy-bfcfg-suffix.sh
+```
+
+The value holds the public SSH keys of this deployment's vmctl stacks, so it
+exists only after the hardware stacks are up. One value serves every DPF unit
+of both NICos, and a simulated unit installs correctly with it.
+
+The site holds no credential for a stock BMC, because its factory account must
+stay untouched for NICo's ingest. For such a unit the health and hardware
+contract checks confirm that a Redfish service answers at the BMC's address and
+MAC, and skip the checks that log in or reset the BMC.
+
+The stock BMC has no power link to its DPU. For the stock units the site
+installs `dsx-dpu-power-follow.service` on the simulator host, which watches
+each unit's host. In the mode the site installs it in, it logs when a unit's
+host is powered off and changes nothing.
 
 ## Example
 

@@ -156,6 +156,9 @@ vms:
       VM_BMC_GRACEFUL_RESTART_FORCE_AFTER: {value: 4m}
       BMC_MACHINE_ROLE: {value: host}
       BMC_INSTANCE_INDEX: {value: "1"}
+      # Redfish reports csc-host's SMBIOS serial (run-bmc.sh), which the CSC host's image installer checks before it
+      # resets the host. The other BMCs keep bmc-mock's MAC-derived serials, which the data hall site configurations'
+      # expected machines name (chassis serial 0200000N0004, DPU serial MT0200000N0003).
       BMC_CHASSIS_SERIAL: {value: DSX-CSC-0001}
       BMC_SYSTEM_MAC: {value: "02:00:00:01:00:02"}
       BMC_MANAGER_MAC: {value: "02:00:00:01:00:04"}
@@ -189,7 +192,6 @@ vms:
       BMC_INSTANCE_INDEX: {value: "1"}
       BMC_DPU_COUNT: {value: "1"}
       BMC_DPU_INDEX: {value: "0"}
-      BMC_CHASSIS_SERIAL: {value: MTDSXCSC0001}
       BMC_SYSTEM_MAC: {value: "02:00:00:01:00:03"}
       BMC_MANAGER_MAC: {value: "02:00:00:01:00:01"}
       BMC_DPU_BMC_FIRMWARE: {value: BF-25.10-24}
@@ -277,9 +279,16 @@ vms:
       # A host at its UEFI shell ignores the ACPI shutdown of a GracefulRestart. The BMC forces the restart after
       # 4 minutes (vmctl #336, run-bmc.sh), while the vm daemon's 5-minute graceful shutdown still runs.
       VM_BMC_GRACEFUL_RESTART_FORCE_AFTER: {value: 4m}
+      # NICo ends its full power cycle of an HPE host with iLO's AuxCycle, sent once the host is off. The DPU BMC
+      # proxy's power follower stops this unit's DPU while its host is off, within a poll or two. The BMC keeps
+      # the host off this long, powers it on again and answers the cycle (run-bmc.sh); it cannot see the DPU itself.
+      BMC_TRAY_POWER_SETTLE_SECONDS: {value: "30"}
+      # NICo's decommission factory resets this BMC, withholds DHCP from it and waits for it to ask again, as a
+      # restarting BMC does. vmctl-library's reset network service (build-bmc-image-guest.sh) restarts the BMC's leased
+      # interface after a factory reset; on the bootstrap static address it changes nothing.
+      BMC_FACTORY_RESET_NETWORK: {value: "true"}
       BMC_MACHINE_ROLE: {value: host}
       BMC_INSTANCE_INDEX: {value: "2"}
-      BMC_CHASSIS_SERIAL: {value: DSX-DHS-0001}
       BMC_SYSTEM_MAC: {value: "02:00:00:02:00:02"}
       BMC_MANAGER_MAC: {value: "02:00:00:02:00:04"}
       BMC_DPU_COUNT: {value: "1"}
@@ -317,7 +326,6 @@ vms:
       BMC_INSTANCE_INDEX: {value: "2"}
       BMC_DPU_COUNT: {value: "1"}
       BMC_DPU_INDEX: {value: "0"}
-      BMC_CHASSIS_SERIAL: {value: MTDSXDHS0001}
       BMC_SYSTEM_MAC: {value: "02:00:00:02:00:03"}
       BMC_MANAGER_MAC: {value: "02:00:00:02:00:01"}
       BMC_DPU_BMC_FIRMWARE: {value: BF-25.10-24}
@@ -409,9 +417,16 @@ vms:
       # A host at its UEFI shell ignores the ACPI shutdown of a GracefulRestart. The BMC forces the restart after
       # 4 minutes (vmctl #336, run-bmc.sh), while the vm daemon's 5-minute graceful shutdown still runs.
       VM_BMC_GRACEFUL_RESTART_FORCE_AFTER: {value: 4m}
+      # NICo ends its full power cycle of an HPE host with iLO's AuxCycle, sent once the host is off. The DPU BMC
+      # proxy's power follower stops this unit's DPU while its host is off, within a poll or two. The BMC keeps
+      # the host off this long, powers it on again and answers the cycle (run-bmc.sh); it cannot see the DPU itself.
+      BMC_TRAY_POWER_SETTLE_SECONDS: {value: "30"}
+      # NICo's decommission factory resets this BMC, withholds DHCP from it and waits for it to ask again, as a
+      # restarting BMC does. vmctl-library's reset network service (build-bmc-image-guest.sh) restarts the BMC's leased
+      # interface after a factory reset; on the bootstrap static address it changes nothing.
+      BMC_FACTORY_RESET_NETWORK: {value: "true"}
       BMC_MACHINE_ROLE: {value: host}
       BMC_INSTANCE_INDEX: {value: "3"}
-      BMC_CHASSIS_SERIAL: {value: DSX-DH-0001}
       BMC_SYSTEM_MAC: {value: "02:00:00:03:00:02"}
       BMC_MANAGER_MAC: {value: "02:00:00:03:00:04"}
       BMC_DPU_COUNT: {value: "1"}
@@ -449,7 +464,6 @@ vms:
       BMC_INSTANCE_INDEX: {value: "3"}
       BMC_DPU_COUNT: {value: "1"}
       BMC_DPU_INDEX: {value: "0"}
-      BMC_CHASSIS_SERIAL: {value: MTDSXDH00001}
       BMC_SYSTEM_MAC: {value: "02:00:00:03:00:03"}
       BMC_MANAGER_MAC: {value: "02:00:00:03:00:01"}
       BMC_DPU_BMC_FIRMWARE: {value: BF-25.10-24}
@@ -529,9 +543,16 @@ vms:
       # A host at its UEFI shell ignores the ACPI shutdown of a GracefulRestart. The BMC forces the restart after
       # 4 minutes (vmctl #336, run-bmc.sh), while the vm daemon's 5-minute graceful shutdown still runs.
       VM_BMC_GRACEFUL_RESTART_FORCE_AFTER: {value: 4m}
+      # NICo ends its full power cycle of an HPE host with iLO's AuxCycle, sent once the host is off. The DPU BMC
+      # proxy's power follower stops this unit's DPU while its host is off, within a poll or two. The BMC keeps
+      # the host off this long, powers it on again and answers the cycle (run-bmc.sh); it cannot see the DPU itself.
+      BMC_TRAY_POWER_SETTLE_SECONDS: {value: "30"}
+      # NICo's decommission factory resets this BMC, withholds DHCP from it and waits for it to ask again, as a
+      # restarting BMC does. vmctl-library's reset network service (build-bmc-image-guest.sh) restarts the BMC's leased
+      # interface after a factory reset; on the bootstrap static address it changes nothing.
+      BMC_FACTORY_RESET_NETWORK: {value: "true"}
       BMC_MACHINE_ROLE: {value: host}
       BMC_INSTANCE_INDEX: {value: "4"}
-      BMC_CHASSIS_SERIAL: {value: DSX-DH-0002}
       BMC_SYSTEM_MAC: {value: "02:00:00:04:00:02"}
       BMC_MANAGER_MAC: {value: "02:00:00:04:00:04"}
       BMC_DPU_COUNT: {value: "1"}
@@ -569,7 +590,6 @@ vms:
       BMC_INSTANCE_INDEX: {value: "4"}
       BMC_DPU_COUNT: {value: "1"}
       BMC_DPU_INDEX: {value: "0"}
-      BMC_CHASSIS_SERIAL: {value: MTDSXDH00002}
       BMC_SYSTEM_MAC: {value: "02:00:00:04:00:03"}
       BMC_MANAGER_MAC: {value: "02:00:00:04:00:01"}
       BMC_DPU_BMC_FIRMWARE: {value: BF-25.10-24}
@@ -648,9 +668,16 @@ vms:
       # A host at its UEFI shell ignores the ACPI shutdown of a GracefulRestart. The BMC forces the restart after
       # 4 minutes (vmctl #336, run-bmc.sh), while the vm daemon's 5-minute graceful shutdown still runs.
       VM_BMC_GRACEFUL_RESTART_FORCE_AFTER: {value: 4m}
+      # NICo ends its full power cycle of an HPE host with iLO's AuxCycle, sent once the host is off. The DPU BMC
+      # proxy's power follower stops this unit's DPU while its host is off, within a poll or two. The BMC keeps
+      # the host off this long, powers it on again and answers the cycle (run-bmc.sh); it cannot see the DPU itself.
+      BMC_TRAY_POWER_SETTLE_SECONDS: {value: "30"}
+      # NICo's decommission factory resets this BMC, withholds DHCP from it and waits for it to ask again, as a
+      # restarting BMC does. vmctl-library's reset network service (build-bmc-image-guest.sh) restarts the BMC's leased
+      # interface after a factory reset; on the bootstrap static address it changes nothing.
+      BMC_FACTORY_RESET_NETWORK: {value: "true"}
       BMC_MACHINE_ROLE: {value: host}
       BMC_INSTANCE_INDEX: {value: "5"}
-      BMC_CHASSIS_SERIAL: {value: DSX-DH-0003}
       BMC_SYSTEM_MAC: {value: "02:00:00:05:00:02"}
       BMC_MANAGER_MAC: {value: "02:00:00:05:00:04"}
       BMC_DPU_COUNT: {value: "1"}
@@ -688,7 +715,6 @@ vms:
       BMC_INSTANCE_INDEX: {value: "5"}
       BMC_DPU_COUNT: {value: "1"}
       BMC_DPU_INDEX: {value: "0"}
-      BMC_CHASSIS_SERIAL: {value: MTDSXDH00003}
       BMC_SYSTEM_MAC: {value: "02:00:00:05:00:03"}
       BMC_MANAGER_MAC: {value: "02:00:00:05:00:01"}
       BMC_DPU_BMC_FIRMWARE: {value: BF-25.10-24}

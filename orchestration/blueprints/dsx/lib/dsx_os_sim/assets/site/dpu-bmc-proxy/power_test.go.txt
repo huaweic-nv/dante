@@ -18,6 +18,14 @@ type fakeMachines struct {
 	state    map[string]string
 	calls    []string
 	startErr error
+	// pending names the stopped machines that carry an accepted boot; inspectErr fails the question.
+	pending    map[string]bool
+	inspectErr error
+}
+
+func (f *fakeMachines) bootPending(_ context.Context, name string) (bool, error) {
+	f.calls = append(f.calls, "inspect "+name)
+	return f.pending[name], f.inspectErr
 }
 
 func (f *fakeMachines) states(context.Context) (map[string]string, error) {
@@ -54,7 +62,64 @@ func TestPowerFollowerCyclesTheDPUWithItsHost(t *testing.T) {
 	vm.state["dh-host"] = "running"
 	f.poll()
 	f.poll()
-	if want := []string{"kill dh-dpu", "start dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
+	if want := []string{"inspect dh-host", "kill dh-dpu", "start dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
+		t.Fatalf("calls %v, want %v", vm.calls, want)
+	}
+}
+
+// A host restart leaves the host stopped with an accepted boot until the VM daemon carries it out. The DPU keeps its
+// power through that, however long it takes; a power-off that follows is still seen.
+func TestPowerFollowerKeepsTheDPURunningThroughAHostRestart(t *testing.T) {
+	vm := &fakeMachines{state: map[string]string{"dh-host": "running", "dh-dpu": "running"}, pending: map[string]bool{}}
+	f := newPowerFollower(vm, []powerUnit{{host: "dh-host", dpu: "dh-dpu", install: &sync.Mutex{}}})
+	f.poll()
+	vm.state["dh-host"], vm.pending["dh-host"] = "stopped", true
+	f.poll()
+	f.poll()
+	f.poll()
+	vm.state["dh-host"], vm.pending["dh-host"] = "running", false
+	f.poll()
+	for _, call := range vm.calls {
+		if call != "inspect dh-host" {
+			t.Fatalf("calls %v: the DPU must keep running through a restart", vm.calls)
+		}
+	}
+	if len(vm.calls) != 3 {
+		t.Fatalf("calls %v, want the pending boot asked at each of the three polls", vm.calls)
+	}
+	// Powered off without a boot pending: now the DPU stops.
+	vm.calls = nil
+	vm.state["dh-host"] = "stopped"
+	f.poll()
+	if want := []string{"inspect dh-host", "kill dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
+		t.Fatalf("calls %v, want %v", vm.calls, want)
+	}
+}
+
+// A restart whose boot is withdrawn while the host is still stopped (a power-off during the restart) cuts the DPU.
+func TestPowerFollowerCutsTheDPUWhenAPendingBootIsWithdrawn(t *testing.T) {
+	vm := &fakeMachines{state: map[string]string{"dh-host": "running", "dh-dpu": "running"}, pending: map[string]bool{}}
+	f := newPowerFollower(vm, []powerUnit{{host: "dh-host", dpu: "dh-dpu"}})
+	f.poll()
+	vm.state["dh-host"], vm.pending["dh-host"] = "stopped", true
+	f.poll()
+	vm.pending["dh-host"] = false
+	f.poll()
+	if want := []string{"inspect dh-host", "inspect dh-host", "kill dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
+		t.Fatalf("calls %v, want %v", vm.calls, want)
+	}
+}
+
+// When the pending boot cannot be read, the DPU keeps running and the question is asked again.
+func TestPowerFollowerDoesNotCutTheDPUOnAFailedInspect(t *testing.T) {
+	vm := &fakeMachines{state: map[string]string{"dh-host": "running", "dh-dpu": "running"}, inspectErr: errors.New("busy")}
+	f := newPowerFollower(vm, []powerUnit{{host: "dh-host", dpu: "dh-dpu"}})
+	f.poll()
+	vm.state["dh-host"] = "stopped"
+	f.poll()
+	vm.inspectErr = nil
+	f.poll()
+	if want := []string{"inspect dh-host", "inspect dh-host", "kill dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
 		t.Fatalf("calls %v, want %v", vm.calls, want)
 	}
 }
@@ -84,8 +149,9 @@ func TestPowerFollowerLeavesAnInstallingDPURunning(t *testing.T) {
 	f.poll()
 	vm.state["dh-host"] = "running"
 	f.poll()
-	if len(vm.calls) != 0 {
-		t.Fatalf("calls %v, want none", vm.calls)
+	// The follower asks whether a boot is pending, and neither stops nor starts the DPU.
+	if want := []string{"inspect dh-host"}; !reflect.DeepEqual(vm.calls, want) {
+		t.Fatalf("calls %v, want %v", vm.calls, want)
 	}
 }
 
@@ -103,7 +169,7 @@ func TestPowerFollowerRetriesAFailedStart(t *testing.T) {
 	vm.startErr = nil
 	now = now.Add(powerRetryInterval)
 	f.poll()
-	if want := []string{"kill dh-dpu", "start dh-dpu", "start dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
+	if want := []string{"inspect dh-host", "kill dh-dpu", "start dh-dpu", "start dh-dpu"}; !reflect.DeepEqual(vm.calls, want) {
 		t.Fatalf("calls %v, want %v", vm.calls, want)
 	}
 	if vm.state["dh-dpu"] != "running" {

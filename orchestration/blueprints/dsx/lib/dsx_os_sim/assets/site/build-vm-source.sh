@@ -16,6 +16,9 @@ set -Eeuo pipefail
 # Core directories bring-up neither builds nor reads.
 readonly EXCLUDED=(.codex .github docs examples integration)
 readonly LIBRARY_DEVICES=(mlx5 power_reset_controller rshim)
+# Taken when the vmctl-library commit has it: the BlueField FRU and IPMB device of a stock BlueField-3 DPU BMC
+# (stock_dpu_bmc.units). A commit without it gives the same archive as before.
+readonly OPTIONAL_LIBRARY_DEVICES=(bluefield-fru)
 
 fail() { echo "build-vm-source: $*" >&2; exit 1; }
 
@@ -37,7 +40,13 @@ git -C "$vmctl" archive "$VMCTL_REVISION" | tar -x -C "$tree"
 for excluded in "${EXCLUDED[@]}"; do
   rm -rf -- "${tree:?}/$excluded"
 done
-for device in "${LIBRARY_DEVICES[@]}"; do
+devices=("${LIBRARY_DEVICES[@]}")
+for device in "${OPTIONAL_LIBRARY_DEVICES[@]}"; do
+  if git -C "$library" cat-file -e "$LIBRARY_REVISION:devices/$device/go.mod" 2>/dev/null; then
+    devices+=("$device")
+  fi
+done
+for device in "${devices[@]}"; do
   rm -rf -- "${tree:?}/devices/$device"
   git -C "$library" archive "$LIBRARY_REVISION" "devices/$device" | tar -x -C "$tree"
   # vmctl-library builds its devices against the core in its deps/vmctl submodule; here the core is this tree.
@@ -55,6 +64,9 @@ replace github.com/NVIDIA/vmctl => ../../deps/vmctl
 """, """// Use the Core revision pinned by the deps/vmctl submodule for checkout builds.
 // Device package builds through vm use its embedded SDK.
 replace github.com/NVIDIA/vmctl => ../../deps/vmctl
+""", """// Checkout builds use the Core revision pinned by deps/vmctl.
+// Device builds through vm use its embedded SDK.
+replace github.com/NVIDIA/vmctl => ../../deps/vmctl
 """):
     if text.count(old) == 1:
         open(path, "w").write(text.replace(old, new))
@@ -70,7 +82,7 @@ cat >"$tree/VM-SOURCE.md" <<EOF
 # DSX site VM source
 
 - vmctl \`$VMCTL_REVISION\` (${VM_SOURCE_VMCTL_FROM:-main}), without ${EXCLUDED[*]}
-- \`devices/\`: ${LIBRARY_DEVICES[*]} from vmctl-library \`$LIBRARY_REVISION\` (${VM_SOURCE_LIBRARY_FROM:-main}), with
+- \`devices/\`: ${devices[*]} from vmctl-library \`$LIBRARY_REVISION\` (${VM_SOURCE_LIBRARY_FROM:-main}), with
   their \`replace\` pointing at this tree instead of vmctl-library's \`deps/vmctl\` submodule
 
 Built by DANTE's dsx-site \`build-vm-source.sh\`. Bring-up applies the DSX site patches.

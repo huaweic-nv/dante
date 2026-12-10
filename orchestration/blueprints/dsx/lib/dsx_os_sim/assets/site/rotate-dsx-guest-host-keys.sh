@@ -6,6 +6,13 @@ set -Eeuo pipefail
 readonly vm=${DSX_SITE_OPERATOR_HOME:-$HOME}/vm
 readonly state_dir=${DSX_VMCTL_STATE_DIR:?DSX_VMCTL_STATE_DIR is required}
 readonly known_hosts="$state_dir/ssh/identity.known_hosts"
+# stock_dpu_bmc.units: these units' DPU BMCs run stock BlueField-3 BMC firmware. It has its own host key, and vm shell
+# does not reach it, so there is no key to rotate or to trust here.
+# The setting, or what the deploy recorded when a hook calls this script by itself (stock-dpu-bmc-units.sh).
+# shellcheck source=stock-dpu-bmc-units.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stock-dpu-bmc-units.sh"
+readonly stock_units=" ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} "
+stock_bmc() { [[ $1 == *-dpu-bmc && $stock_units == *" ${1%-dpu-bmc} "* ]]; }
 guests=()
 candidates=(
   csc-host csc-dpu csc-host-bmc csc-dpu-bmc
@@ -16,6 +23,7 @@ candidates=(
   site-router
 )
 for guest in "${candidates[@]}"; do
+  stock_bmc "$guest" && continue
   image=$("$vm" inspect "$guest" 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["image"])' 2>/dev/null) || continue
   # Blank hosts (DANTE topology) run no OS until NICo installs one; blank DPF DPUs none until DPF installs the stock
@@ -51,7 +59,7 @@ if [[ $roles != "$all_roles" && -f $known_hosts ]]; then
     selected "$guest" || continue
     "$vm" inspect "$guest" | python3 -c 'import json, sys; print("vm-" + json.load(sys.stdin)["id"] + " ")'
   done >"$pending.ids"
-  grep -v -F -f "$pending.ids" "$known_hosts" | grep -v '^vm-\* ' >"$pending" || true
+  grep -v -F -f "$pending.ids" "$known_hosts" | awk '$1 ~ /^vm-[0-9a-f-]+$/' >"$pending" || true
   rm -f -- "$pending.ids"
 fi
 

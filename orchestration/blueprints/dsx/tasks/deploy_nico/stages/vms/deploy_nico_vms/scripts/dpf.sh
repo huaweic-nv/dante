@@ -60,20 +60,41 @@ python3 "$DANTE_DPF_ASSET_DIRECTORY/dante/dns.py" </dev/null
 if [[ ${DANTE_DPF_DISCOVERY_RETRY_SECONDS:-0} != 0 ]]; then
   python3 "$DANTE_DPF_ASSET_DIRECTORY/dante/discovery_retry.py" "$runtime" "$DANTE_DPF_DISCOVERY_RETRY_SECONDS" </dev/null
 fi
-# Reconcile the topology count for existing transient units as well as fresh
-# deployments. systemd-run does not inherit the caller's exported environment.
-unit=$DANTE_DPF_UNIT_PREFIX-compatibility.service
-dropin=/run/systemd/system/$unit.d/20-dante-topology.conf
-[[ $NICO_LOCAL_HOST_COUNT == 3 ]] || { echo 'unexpected modeled DPF topology size' >&2; exit 1; }
-if ! sudo -n test -f "$dropin" || ! sudo -n grep -qx 'Environment=NICO_LOCAL_HOST_COUNT=3' "$dropin"; then
-  [[ $(sudo -n systemctl show "$unit" --property=FragmentPath --value) == "/run/systemd/transient/$unit" ]] || {
-    echo 'refusing to update an unowned compatibility service' >&2; exit 1;
-  }
-  sudo -n install -d -m 0755 "/run/systemd/system/$unit.d"
-  printf '[Service]\nEnvironment=NICO_LOCAL_HOST_COUNT=3\n' | sudo -n tee "$dropin" >/dev/null
-  sudo -n systemctl daemon-reload
-  sudo -n systemctl restart "$unit"
-fi
+# The compatibility service runs only with the DPU BMC proxy; activation starts
+# none without it. With the proxy, reconcile the topology count for existing
+# transient units as well as fresh deployments: systemd-run does not inherit
+# the caller's exported environment. Without it, the service is not required,
+# and a setting that an earlier deployment of this runtime left for it is removed.
+reconcile_compatibility_topology() {
+  local unit=$DANTE_DPF_UNIT_PREFIX-compatibility.service
+  local directory=/run/systemd/system/$unit.d
+  local dropin=$directory/20-dante-topology.conf
+  local fragment
+  [[ $NICO_LOCAL_HOST_COUNT == 3 ]] || { echo 'unexpected modeled DPF topology size' >&2; exit 1; }
+  if [[ ${DANTE_DPF_ENABLE_PROXY:-true} != true ]]; then
+    if sudo -n test -e "$dropin"; then
+      fragment=$(sudo -n systemctl show "$unit" --property=FragmentPath --value)
+      [[ -z $fragment || $fragment == "/run/systemd/transient/$unit" ]] || {
+        echo 'refusing to update an unowned compatibility service' >&2; exit 1;
+      }
+      sudo -n rm -f "$dropin"
+      sudo -n rmdir "$directory" 2>/dev/null || true
+      sudo -n systemctl daemon-reload
+    fi
+    return 0
+  fi
+  if ! sudo -n test -f "$dropin" || ! sudo -n grep -qx 'Environment=NICO_LOCAL_HOST_COUNT=3' "$dropin"; then
+    fragment=$(sudo -n systemctl show "$unit" --property=FragmentPath --value)
+    [[ $fragment == "/run/systemd/transient/$unit" ]] || {
+      echo 'refusing to update an unowned compatibility service' >&2; exit 1;
+    }
+    sudo -n install -d -m 0755 "$directory"
+    printf '[Service]\nEnvironment=NICO_LOCAL_HOST_COUNT=3\n' | sudo -n tee "$dropin" >/dev/null
+    sudo -n systemctl daemon-reload
+    sudo -n systemctl restart "$unit"
+  fi
+}
+reconcile_compatibility_topology
 enrolled=$("$KUBECTL_BIN" --kubeconfig "$KUBECONFIG" get dpus -n dpf-operator-system -o json </dev/null)
 if [[ $(jq '.items | length' <<<"$enrolled") -gt 0 ]]; then
   # Installation changes disks and boot state. Never restore the blank stack

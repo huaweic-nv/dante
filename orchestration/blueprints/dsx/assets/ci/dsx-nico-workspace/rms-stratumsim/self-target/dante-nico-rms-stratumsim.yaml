@@ -20,7 +20,7 @@ global:
     repository: nvcr.io/0494871591892252/devtech-core
     images:
       nico-vm-bmc-mock:
-        tag: 25655bd50523
+        tag: 018bb3322d3c
   environment: microk8s
   exec_mode: "standard"
   dry_run_action_log_enabled: false

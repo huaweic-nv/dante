@@ -22,6 +22,8 @@ type Config struct {
 }
 
 type DPFConfig struct {
+	DPUBMC *vmtypes.DPUBMCConfig `yaml:"dpu_bmc" helptext:"Optional stock BF3 DPU BMC image inputs"`
+
 	DPUBootDiagnostics    *bool  `yaml:"dpu_boot_diagnostics" default:"false" helptext:"Enable stock-BFB initramfs diagnostics on newly provisioned DPUs; deploy-nico passes this selection to its VM image build stage"`
 	DPUMemoryMiB          int    `yaml:"dpu_memory_mib" default:"12288" helptext:"Memory per stock-BFB DPU in MiB; must be positive; must match the disk-build configuration"`
 	BridgePolicy          string `yaml:"bridge_policy" default:"reject" helptext:"Existing lab bridge policy: reject, or adopt-empty for unowned bridges with no ports or global addresses"`

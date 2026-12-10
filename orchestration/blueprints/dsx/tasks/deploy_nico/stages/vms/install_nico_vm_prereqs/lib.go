@@ -54,12 +54,12 @@ func (t stage) run(prior *stages.Results) error {
 		ImageRegistry:    t.workflowConf.ImageRegistryDefaults(),
 		WorkingDirectory: t.conf.WorkingDirectory, LocalVMBinaryPath: t.conf.LocalVMBinaryPath,
 		RemoteVMBinaryPath: t.conf.RemoteVMBinaryPath, RemoteVMSourcePath: t.conf.RemoteVMSourcePath,
-		VMBinarySHA256: t.conf.VMBinarySHA256, RuntimeUserID: t.conf.RuntimeUserID, SudoPassword: sudoPassword,
+		VMSourceRevision: t.conf.VMSourceRevision, VMBinarySHA256: t.conf.VMBinarySHA256, RuntimeUserID: t.conf.RuntimeUserID, SudoPassword: sudoPassword,
 	}
 	client := nico_vm.NewClient(sshClient)
 	var result nico_vm.InstallResult
 	if t.conf.Mode == "existing" {
-		if t.conf.LocalVMBinaryPath != "" || t.conf.RemoteVMBinaryPath != "" || t.conf.RemoteVMSourcePath != "" {
+		if t.conf.LocalVMBinaryPath != "" || t.conf.RemoteVMBinaryPath != "" || t.conf.RemoteVMSourcePath != "" || t.conf.VMSourceRevision != "" {
 			return fmt.Errorf("existing mode uses working_directory/bin/vm and does not accept binary/source overrides")
 		}
 		result, err = client.ConfigureExistingRuntime(req)

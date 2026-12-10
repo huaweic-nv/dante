@@ -9,6 +9,9 @@ import (
 )
 
 // HardwareHealthCheckCompatibility patches the HTTP probe in a managed lab worktree.
+// A NICo source that probes the service root, which answers 404, is changed to
+// probe /livez. A source that already probes /livez or /metrics is left as is.
+// The script must hold exactly one of the three probes.
 func HardwareHealthCheckCompatibility(enabled bool) string {
 	if !enabled {
 		return ""
@@ -17,9 +20,11 @@ func HardwareHealthCheckCompatibility(enabled bool) string {
 content = health_check.read_text()
 old = '"http://localhost:9009/"'
 new = '"http://localhost:9009/livez"'
-if content.count(old) == 1 and new not in content:
+metrics = '"http://localhost:9009/metrics"'
+probes = (content.count(old), content.count(new), content.count(metrics))
+if probes == (1, 0, 0):
     health_check.write_text(content.replace(old, new, 1))
-elif old in content or content.count(new) != 1:
+elif probes not in ((0, 1, 0), (0, 0, 1)):
     raise RuntimeError('expected one recognized NICo hardware-health HTTP check')
 `
 }

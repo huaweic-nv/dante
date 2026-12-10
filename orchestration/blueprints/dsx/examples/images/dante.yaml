@@ -66,7 +66,7 @@ tasks:
         revision: b2a72e643609a8c188d06fb31ee2781c638d6bf8
       nico-vm-bmc:
         repository: https://github.com/dsx-ai-factory/infra-controller.git
-        revision: 25655bd505236315190b5019dae3f826048e2042
+        revision: 018bb3322d3c9cb58622e1cf01f0515e149f506e
       stratum:
         repository: https://github.com/NVIDIA/infrasim.git
         revision: 7e3296a19ec584055b52c52e4f5ea60454ee4361

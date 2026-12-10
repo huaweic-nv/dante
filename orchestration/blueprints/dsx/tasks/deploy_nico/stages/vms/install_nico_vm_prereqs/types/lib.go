@@ -10,6 +10,7 @@ type Config struct {
 	LocalVMBinaryPath  string `yaml:"local_vm_binary_path" path:"true" helptext:"Optional controller-local vm executable overriding the DANTE-container-bundled binary; configure only one override source"`
 	RemoteVMBinaryPath string `yaml:"remote_vm_binary_path" path:"true" helptext:"Optional existing remote vm executable overriding the DANTE-container-bundled binary; configure only one override source"`
 	RemoteVMSourcePath string `yaml:"remote_vm_source_path" path:"true" helptext:"Optional remote vm source checkout overriding the DANTE-container-bundled binary; configure only one override source"`
+	VMSourceRevision   string `yaml:"vm_source_revision" helptext:"Full commit SHA from the public dsx-ai-factory/vmctl repository to build on the remote host; mutually exclusive with binary and checkout overrides"`
 	VMBinarySHA256     string `yaml:"vm_binary_sha256" helptext:"Optional expected SHA-256 digest verified after staging or building the workspace-local vm executable"`
 	RuntimeUserID      int    `yaml:"runtime_user_id" default:"0" helptext:"Non-root UID granted KVM and vhost-vsock access; zero selects the SSH user UID"`
 	SudoPassword       string `yaml:"sudo_password" envalias:"NICO_VM_SUDO_PASSWORD" secret:"true" helptext:"Optional sudo password for apt and host-policy changes; defaults to ssh.password"`

@@ -49,6 +49,28 @@ archive. Tools that run site scripts after the bring-up use this stable path.
 | `stratum-git-token` | `stratum_git_token` is set |
 | `registry-auth.json` | `registry`, `registry_user` and `registry_token` are all set |
 
+## Stock firmware on DPU BMCs
+
+`stock_dpu_bmc.units` names the DPF units (`dhs`, `dh`, `dh2`, `dh3`) whose DPU
+BMC runs the vendor BF-26.04-8 firmware on vmctl's BlueField-3 BMC board
+instead of the simulated BMC. The task documentation of `deploy-dsx-site`
+describes the setting and what the site does for such a unit.
+
+The stock units report UEFI `4.15.0-19-g37c6f5adb2` and BSP `4.15.0.13977` for
+their DPU by default, the versions of the BFB the site installs. Set
+`stock_dpu_bmc.uefi_version` and `stock_dpu_bmc.bsp_version` for a BFB that
+expects other values. The settings are for one deploy: a deploy with other
+`stock_dpu_bmc` settings than the site was built with stops and asks for
+`destroy-dsx-site` first, as a deploy with another VM source does.
+
+The stock units' entries in the role manifests are written by the same
+`attach_unit` as the `nico-local-dpf` stack's (`stock_dpu_bmc.py`), through
+`stock-dpu-bmc-roles.py`. The FRU device that answers the firmware's inventory
+is vmctl-library's `bluefield-fru`, built from the site's VM source, so
+`vmctl_library_revision` must name a commit that has it. The device reports
+the DPU's two uplink MACs and the MAC of its own OOB interface, which NICo
+requires before it lets the DPU's agent register.
+
 ## Stages
 
 `dsx-site.sh STAGE [STAGE...]` runs each stage in order. `all`, or no
@@ -118,7 +140,7 @@ paths to the input files.
 | `DSX_SITE_VMCTL_REPOSITORY`, `DSX_SITE_VMCTL_LIBRARY_REPOSITORY` | vmctl source repositories |
 | `DSX_SITE_VMCTL_REVISION`, `DSX_SITE_VMCTL_LIBRARY_REVISION`, `DSX_SITE_INFRASIM_COMMIT` | `vmctl_revision`, `vmctl_library_revision` and `infrasim_commit`; set only when the setting is not empty |
 | `DSX_SITE_HOST_KSM` | `true` when `host_ksm` is on; not set otherwise |
-| `DSX_SITE_NTP_SERVER` | `true` when `site_ntp_server` is on; not set otherwise |
+| `DSX_SITE_NTP_SERVER` | `true` when `site_ntp_server` is on or `stock_dpu_bmc.units` names a unit; not set otherwise |
 | `DSX_SITE_CSC_HOST_OS`, `DSX_SITE_NVKE_REPOSITORY` | `csc_host_os` and `nvke_repository`; set only when `csc_host_os` is `nvke` (and, for the repository, when it is set). Without `DSX_SITE_CSC_HOST_OS`, the scripts use `ubuntu`, the default |
 
 The tasks add these variables for single scripts:

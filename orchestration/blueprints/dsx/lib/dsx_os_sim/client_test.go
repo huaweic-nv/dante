@@ -41,7 +41,7 @@ func TestArchiveIsDeterministicAndComplete(t *testing.T) {
 		"site/dpf-bfcfg/make-bfcfg-suffix.py",
 		"dante/nico-local/bmc/run-bmc.sh", "dante/nico-local/bmc-mock/Containerfile",
 		"dante/nico-local/bmc-mock/source.env", "site/dpu-bmc-proxy/go.mod", "site/dpu-bmc-proxy/main.go",
-		"site/dpu-bmc-proxy/power.go"} {
+		"site/dpu-bmc-proxy/power.go", "site/dpu-bmc-proxy/native.go"} {
 		if _, ok := modes[name]; !ok {
 			t.Errorf("archive lacks %s", name)
 		}
@@ -349,6 +349,11 @@ func TestEnvPassesSiteNTPServerOnlyWhenOn(t *testing.T) {
 	if env["DSX_SITE_NTP_SERVER"] != "true" || len(env) != len(plain)+1 {
 		t.Errorf("site_ntp_server true: DSX_SITE_NTP_SERVER = %q with %d variables, want true and %d",
 			env["DSX_SITE_NTP_SERVER"], len(env), len(plain)+1)
+	}
+	// A stock DPU BMC unit turns the server on by itself: its firmware has no clock of its own.
+	stock := types.Site{StockDPUBMC: types.StockDPUBMC{Units: []string{"dh3"}, FirmwareHostFile: "/firmware.fwpkg"}}
+	if env := NewClient(nil, stock).env("digest"); env["DSX_SITE_NTP_SERVER"] != "true" {
+		t.Errorf("stock_dpu_bmc.units without site_ntp_server: DSX_SITE_NTP_SERVER = %q, want true", env["DSX_SITE_NTP_SERVER"])
 	}
 	var site types.Site
 	if err := defaults.Set(&site); err != nil {

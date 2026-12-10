@@ -368,7 +368,7 @@ DANTE adaptations retained:
 The DPF adapter selects stock `doca-hbn` chart 3.4.0 and HBN image
 `3.4.0-doca3.4.0`, exports the unchanged pinned vendor OVS CNI, and supplies
 `flavors/doca-on-v1.yaml` to guarded pre-enrollment flavor initialization.
-The internal DPU hardware chart is 1.0.0. Custom HBN/CNI sources, host-link,
+The internal DPU hardware chart is 1.0.2. Custom HBN/CNI sources, host-link,
 VF-link, OVSDB translation, platform-detect and simulated DPF flint are removed.
 The DPU-agent image installs checksum-pinned official MFT. The shared base
 library and the separate legacy profile retain the helpers they still use.

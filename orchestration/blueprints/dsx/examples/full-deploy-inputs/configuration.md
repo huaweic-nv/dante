@@ -120,7 +120,8 @@ clients and embedded VM adapters, rather than extra workspace switches.
   the selected tenant prefix and use the HBN-compatible common router MAC.
 - The tenant OS chrony configuration uses the prepared NICo NTP servers. The
   modeled resolver publishes `carbide-ntp.forge` and `nico-ntp.forge` using the
-  actual NTP Service addresses.
+  actual NTP Service addresses. DPF preparation sets the same addresses as the
+  site's `ntp_servers`, which NICo configures on each BMC.
 - Health checks use `/livez` and the configured RMS transport. Fresh empty
   tenant collections are valid for authenticated read-only API checks; machine
   enrollment and readiness requirements remain strict. Reports identify the

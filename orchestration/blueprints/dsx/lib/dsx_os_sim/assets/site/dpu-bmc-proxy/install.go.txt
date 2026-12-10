@@ -40,9 +40,15 @@ const (
 	installTimeout = 55 * time.Minute
 )
 
-// selection is the BFB and bf.cfg a DPF SimpleUpdate names: <registry>/bfb/??<bfb>,bfcfg/<name>?/bfb-to-install.
+// selection is what a DPU_OS SimpleUpdate names, in one of the two accepted shapes:
+//
+//   - DPF's: TransferProtocol HTTPS and <registry>/bfb/??<bfb>,bfcfg/<name>?/bfb-to-install, a BFB and a bf.cfg in DPF's
+//     BFB registry;
+//   - NICo's native install (native): TransferProtocol HTTP and <host>//public/blobs/internal/aarch64/preingestion.bfb,
+//     the vanilla BFB NICo's boot artifact server publishes, with no bf.cfg (native.go).
 type selection struct {
 	host, bfb, bfCfg string
+	native           bool
 }
 
 // installTask is a BFB install's Redfish task.
@@ -50,7 +56,14 @@ type installTask struct {
 	State   string `json:"state"`
 	Percent int    `json:"percent"`
 	Message string `json:"message"`
+	// Native marks a NICo native install's task: its messages carry the MessageId NICo's Redfish client requires.
+	Native bool `json:"native,omitempty"`
 }
+
+// acceptedShapes ends the error for a DPU_OS SimpleUpdate that is neither accepted shape.
+const acceptedShapes = "a DPU_OS SimpleUpdate is either DPF's (TransferProtocol HTTPS, ImageURI " +
+	"<private IPv4>[:port]/bfb/??<bfb>,bfcfg/<name>?/bfb-to-install) or NICo's native install (TransferProtocol HTTP, " +
+	"ImageURI <host>[:port]" + nativeBFBPath + ")"
 
 func parseSimpleUpdate(body []byte) (selection, bool, error) {
 	var request struct {
@@ -67,8 +80,14 @@ func parseSimpleUpdate(body []byte) (selection, bool, error) {
 	if len(request.Targets) != 1 {
 		return selection{}, false, errors.New("a DPU_OS SimpleUpdate has exactly one target")
 	}
+	// The transfer protocol selects the shape: NICo's native install is the only one over plain HTTP.
+	if strings.EqualFold(request.TransferProtocol, "HTTP") {
+		sel, err := parseNativeUpdate(request.ImageURI)
+		return sel, err == nil, err
+	}
 	if !strings.EqualFold(request.TransferProtocol, "HTTPS") {
-		return selection{}, false, errors.New("DPU_OS TransferProtocol must be HTTPS")
+		return selection{}, false, fmt.Errorf("DPU_OS TransferProtocol %q is not accepted: %s", request.TransferProtocol,
+			acceptedShapes)
 	}
 	imageURI := request.ImageURI
 	if !strings.Contains(imageURI, "://") {
@@ -124,8 +143,12 @@ func (s *bmcState) registry() (*http.Client, error) {
 
 // simpleUpdate answers a DPU_OS install with a task and installs in the background: the proxy checks that the BFB DPF
 // named is the pinned stock BFB (NICo's bfb_url names the site's copy), the DPU's BMC installs it with DPF's bf.cfg and
-// the virtual-board suffix over RShim (installStock), and the proxy reports that BFB's firmware versions.
+// the virtual-board suffix over RShim (installStock), and the proxy reports that BFB's firmware versions. NICo's native
+// install has no bf.cfg and no registry, and its BFB need not be the pinned one (nativeUpdate).
 func (b *bmc) simpleUpdate(sel selection, header http.Header) (int, any) {
+	if sel.native {
+		return b.nativeUpdate(sel, header)
+	}
 	client, err := b.state.registry()
 	if err != nil {
 		return http.StatusBadRequest, redfishError("Base.1.13.0.GeneralError", err.Error())
@@ -138,6 +161,8 @@ func (b *bmc) simpleUpdate(sel selection, header http.Header) (int, any) {
 	go func() {
 		b.installMu.Lock()
 		defer b.installMu.Unlock()
+		// The DPU is about to be reinstalled: a native install's boot record no longer describes it.
+		b.state.setNativeBoot("")
 		if err := b.installBFB(client, sel, bfCfg); err != nil {
 			log.Printf("%s: install %s: %v", b.config.Name, sel.bfb, err)
 			b.state.setTask(id, installTask{State: "Exception", Message: err.Error()})
@@ -197,9 +222,31 @@ type stockInstall struct {
 	KnownHosts string `json:"knownHosts"`
 }
 
+// installReadyFunction is the install script's test for "this install's DPU is ready": a shell function of the
+// install log so far (bfb-install's output, then every later read of the RShim log) and of the latest read alone.
+//
+// bfb-install prints the RShim log's lines and its reading removes them from that log. On a DPU's first install its
+// output therefore holds the install's own lines, up to "Rebooting...", and "DPU is ready" arrives in a later read.
+// On a repeat install the log first holds what the previous OS wrote, "DPU is ready" included: bfb-install prints
+// those lines and returns before the DPU has started the BFB's installer. A "DPU is ready" counts only when the log
+// so far holds this install's "Ubuntu installation started" followed by "Installation finished", and the latest
+// read has it after any "Installation finished" of its own.
+const installReadyFunction = `dsx_install_ready() {
+  awk '
+    /Ubuntu installation started/ { started = 1; finished = 0 }
+    started && /Installation finished/ { finished = 1 }
+    END { exit !finished }' "$1" || return 1
+  awk '
+    /Installation finished/ { ready = 0; next }
+    /DPU is ready/ { ready = 1 }
+    END { exit !ready }' "$2"
+}
+`
+
 // bmcInstallScript runs in the DPU BMC guest as root (sh -s BFB_URL BFB_SHA256 CFG_URL CFG_SHA256): it fetches the
 // BFB (kept between installs) and bf.cfg from the proxy's media server, runs the released bfb-install over RShim and
-// waits for the installed OS's "DPU is ready". bfb-install can exit zero after a CRITICAL ERROR, so its log decides.
+// waits for the installed OS's "DPU is ready" (installReadyFunction). bfb-install can exit zero after a CRITICAL
+// ERROR, so its log decides.
 const bmcInstallScript = `set -eu
 bfb_url=$1 bfb_sha=$2 cfg_url=$3 cfg_sha=$4
 dir=/var/lib/dsx-dpf-install
@@ -222,21 +269,37 @@ status=0
 bfb-install --bfb "$dir/stock.bfb" --config "$dir/bf.cfg" --rshim rshim0 >"$log" 2>&1 || status=$?
 cat "$log"
 [ "$status" -eq 0 ] || { echo "bfb-install exited $status" >&2; exit 1; }
-ready() { grep -Eq 'INFO\[[^]]*\]: DPU is ready' "$1"; }
-failed() { grep -Eq '^ *ERR\[|CRITICAL ERROR' "$1"; }
+` + installReadyFunction + `failed() { grep -Eq '^ *ERR\[|CRITICAL ERROR' "$1"; }
+last=$dir/rshim-read.log
+cp "$log" "$last"
 deadline=$(($(date +%s) + 1800))
-until ready "$log"; do
+until dsx_install_ready "$log" "$last"; do
   failed "$log" && { echo "RShim reported a boot or installation error" >&2; exit 1; }
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "the installed DPU never reported ready" >&2; exit 1; }
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "DSX-BFB-INSTALL: the RShim log as last read:"
+    cat "$last"
+    echo "the installed DPU never reported ready" >&2
+    exit 1
+  fi
   sleep 5
-  cat /dev/rshim0/misc >>"$log" 2>/dev/null || true
+  cat /dev/rshim0/misc >"$last" 2>/dev/null || : >"$last"
+  cat "$last" >>"$log"
 done
 failed "$log" && { echo "RShim reported a boot or installation error" >&2; exit 1; }
 echo "DSX-BFB-INSTALL: ready"
 `
 
+// suffixMarker is the first line of the virtual-board suffix (dpf-bfcfg/make-bfcfg-suffix.py).
+const suffixMarker = "# dsx-site: the virtual board"
+
+// carriesSuffix reports whether a bf.cfg already holds the virtual-board suffix, at the start of a line.
+func carriesSuffix(bfCfg []byte) bool {
+	return bytes.HasPrefix(bfCfg, []byte(suffixMarker)) || bytes.Contains(bfCfg, []byte("\n"+suffixMarker))
+}
+
 // installStock stages DPF's bf.cfg with the suffix on the media server and runs bmcInstallScript in the BMC guest
-// through vm shell, with the install's output kept in the BMC's state directory.
+// through vm shell, with the install's output kept in the BMC's state directory. A native install has no DPF bf.cfg:
+// its bfCfg is the one line that tells the suffix so (nativeBFCfg).
 func (b *bmc) installStock(bfCfg []byte, nonce string) error {
 	stock := b.stock
 	if stock == nil {
@@ -247,9 +310,14 @@ func (b *bmc) installStock(bfCfg []byte, nonce string) error {
 		return fmt.Errorf("read the bf.cfg suffix: %w", err)
 	}
 	config := append(bytes.TrimRight(bytes.Clone(bfCfg), "\n"), '\n')
-	// The suffix prints the installed OS's new SSH host key with this nonce on the DPU's console (D3).
+	// The suffix prints the installed OS's new SSH host key with this nonce on the DPU's console (D3). The nonce is
+	// read when the installer calls the suffix's hook, so it may follow the suffix.
 	config = append(config, "DSX_SITE_INSTALL_NONCE="+nonce+"\n"...)
-	config = append(config, suffix...)
+	// A site with a stock DPU BMC puts the suffix in DPF's own bf.cfg (NICo's extra_bfcfg_parameters), because
+	// nothing appends it for that BMC. The same flavor serves this BMC's DPU: do not add the suffix a second time.
+	if !carriesSuffix(bfCfg) {
+		config = append(config, suffix...)
+	}
 	if len(config) > maxInstallCfgBytes {
 		return fmt.Errorf("bf.cfg with the virtual-board suffix is %d bytes, over %d", len(config), maxInstallCfgBytes)
 	}
@@ -359,11 +427,20 @@ func inspectBFB(client *http.Client, location string) (map[string]string, string
 	if _, err := io.Copy(io.Discard, reader); err != nil {
 		return nil, "", fmt.Errorf("read %s: %w", location, err)
 	}
+	versions, err := inventoryVersions(lines, location)
+	if err != nil {
+		return nil, "", err
+	}
+	return versions, hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// inventoryVersions decodes the software inventory lines of a BFB (inspectBFB) into the BMC's DPU_* entries.
+func inventoryVersions(lines []string, location string) (map[string]string, error) {
 	var inventory struct {
 		Members []struct{ Name, Version string }
 	}
 	if json.Unmarshal([]byte(strings.Join(lines, "\n")), &inventory) != nil {
-		return nil, "", fmt.Errorf("%s carries no software inventory", location)
+		return nil, fmt.Errorf("%s carries no software inventory", location)
 	}
 	versions := map[string]string{}
 	for _, member := range inventory.Members {
@@ -379,9 +456,9 @@ func inspectBFB(client *http.Client, location string) (map[string]string, string
 		}
 	}
 	if versions["DPU_UEFI"] == "" || versions["DPU_BSP"] == "" {
-		return nil, "", fmt.Errorf("%s inventory lacks BF3_UEFI or BF3_BSP", location)
+		return nil, fmt.Errorf("%s inventory lacks BF3_UEFI or BF3_BSP", location)
 	}
-	return versions, hex.EncodeToString(digest.Sum(nil)), nil
+	return versions, nil
 }
 
 func (s *bmcState) setInstalled(versions map[string]string) error {
@@ -394,11 +471,16 @@ func (s *bmcState) setInstalled(versions map[string]string) error {
 }
 
 func (s *bmcState) newTask(message string) string {
+	return s.addTask("dsx-dpf-install", installTask{State: "Running", Message: message})
+}
+
+// addTask records a new task under the next ID of its kind ("dsx-dpf-install" or "dsx-native-install").
+func (s *bmcState) addTask(kind string, value installTask) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data.NextTask++
-	id := fmt.Sprintf("dsx-dpf-install-%d", s.data.NextTask)
-	s.data.Tasks[id] = installTask{State: "Running", Message: message}
+	id := fmt.Sprintf("%s-%d", kind, s.data.NextTask)
+	s.data.Tasks[id] = value
 	s.persist()
 	return id
 }
@@ -421,11 +503,16 @@ func (s *bmcState) task(id string) (int, any) {
 	if value.State == "Exception" {
 		status = "Critical"
 	}
+	message := map[string]any{"Message": value.Message, "Severity": status}
+	if value.Native {
+		// NICo's Redfish client decodes a task only when every message has a MessageId (nativeMessageID).
+		message["MessageId"], message["MessageArgs"] = nativeMessageID(value.State), []string{id}
+	}
 	return http.StatusOK, map[string]any{
 		"@odata.id": "/redfish/v1/TaskService/Tasks/" + id, "@odata.type": "#Task.v1_10_0.Task",
 		"Id": id, "Name": "BFB install", "TaskState": value.State, "TaskStatus": status,
 		"PercentComplete": value.Percent,
-		"Messages":        []map[string]string{{"Message": value.Message, "Severity": status}},
+		"Messages":        []map[string]any{message},
 	}
 }
 

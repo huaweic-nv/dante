@@ -133,6 +133,22 @@ func TestRuntimePackagesProvideRShimLoaderBuildTools(t *testing.T) {
 	}
 }
 
+// The stock BFB publisher converts a zstd host image export with the zstd
+// program on the VM host, so DANTE's package list must provide it.
+func TestRuntimePackagesProvideStockBFBPublisherTools(t *testing.T) {
+	const publisher = "assets/adapter/stock_bfb.py"
+	data, err := os.ReadFile(publisher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "subprocess.Popen(['zstd',") {
+		t.Fatalf("%s no longer runs zstd; update this test and runtimePackages", publisher)
+	}
+	if !slices.Contains(runtimePackages, "zstd") {
+		t.Fatalf("%s runs zstd, but runtimePackages lacks zstd", publisher)
+	}
+}
+
 // VM image builds compile native devices, which the vendored vm builds only
 // with Go at least godevice's minimum: its managed toolchain or a new enough
 // go on PATH. vm host setup runs with --skip-deps, so DANTE must request the

@@ -4,6 +4,9 @@
   "filename": "bf-bundle-3.4.0-92_26.04_ubuntu-24.04_64k_prod.bfb",
   "versions": {
     "bsp": "4.15.0.13977",
-    "uefi": "4.15.0-19-g37c6f5adb2"
+    "uefi": "4.15.0-19-g37c6f5adb2",
+    "atf": "4.15.0-4-g419fbf393",
+    "os": "Ubuntu 24.04.4 LTS",
+    "ofed": "MLNX_OFED_LINUX-26.4-.8.5"
   }
 }

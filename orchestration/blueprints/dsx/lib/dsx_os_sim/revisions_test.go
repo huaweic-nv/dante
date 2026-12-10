@@ -344,6 +344,9 @@ func TestBMCImageTagFollowsVmctlRevisions(t *testing.T) {
 	for _, name := range []string{"assets/site/build-vmctl-images.sh", "assets/site/create-vmctl-image-artifact.py",
 		"assets/site/vm-nico-node-bootstrap.service", "assets/site/ubuntu-bmc.packages", "assets/site/build-dante-bmc-image.sh",
 		"assets/site/build-bmc-image-guest.sh",
+		"assets/site/vm-nico-bmc-reset-network.conf",
+		"work/dsx-site/source/dante-nico-vm/nico-local/bmc/reset-network.sh",
+		"work/dsx-site/source/dante-nico-vm/nico-local/bmc/vm-bmc-reset-network.service",
 		"work/dsx-site/source/dante-nico-vm/nico-local/bmc/run-bmc.sh", "work/dsx-site/source/dante-nico-vm/nico-local/bmc/first-boot.sh",
 		"work/dsx-site/source/dante-nico-vm/nico-local/bmc/vm-nico-bmc.service", "work/dsx-site/source/dante-nico-vm/nico-local/bmc-mock/adapter"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(h.root, name)), 0o755); err != nil {
@@ -371,8 +374,10 @@ func TestBMCImageTagFollowsVmctlRevisions(t *testing.T) {
 		}
 		tags[tag] = strings.Join(env, " ")
 	}
-	// The default tag of these inputs is the one that main computes; settings that name the pins give it too.
-	const defaultTag = "5cf7be94eeb1d4831cdafad881b7b784"
+	// The default tag of these inputs; settings that name the pins give it too. It moved from
+	// 5cf7be94eeb1d4831cdafad881b7b784 when the image gained the factory reset network service's three files as
+	// inputs: every site's BMC image is a new image with them.
+	const defaultTag = "ba63eefd7c3818de42e338f1b76e8722"
 	for _, env := range [][]string{nil, {"DSX_SITE_VMCTL_REVISION=" + pinnedVmctl, "DSX_SITE_VMCTL_LIBRARY_REVISION=" + pinnedLibrary}} {
 		if out, err := runFunctions(t, h, library, "vmctl_image_tag bmc", env...); err != nil || strings.TrimSpace(out) != defaultTag {
 			t.Errorf("%v: BMC image tag %q, want %s: %v", env, strings.TrimSpace(out), defaultTag, err)

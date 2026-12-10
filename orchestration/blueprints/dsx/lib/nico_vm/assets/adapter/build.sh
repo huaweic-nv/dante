@@ -27,6 +27,7 @@ install -d "$example/host/output"
 test -r "$NICO_LOCAL_HOST_FIRMWARE"
 ln -sfn "$NICO_LOCAL_HOST_FIRMWARE" "$example/host/output/host-firmware.fd"
 bash "$source_root/dante/build-bmc.sh"
+python3 "$source_root/dante/stock_dpu_bmc.py" "$runtime"
 # Restored disks still require locally compiled native device firmware. Build
 # the proxy too so restore can verify the BMC's exact RShim build inputs.
 bash "$source_root/devices/rshim/bootmedia/loader/build.sh"

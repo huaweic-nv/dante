@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // Site selects the host directories, artifact repository, mirrors and inputs for one dsx-site simulator.
@@ -46,7 +47,95 @@ type Site struct {
 	CSCHostOS                 string        `yaml:"csc_host_os" default:"ubuntu" helptext:"OS image of csc-host: ubuntu (the default: the site's node image) or nvke (the NVKE node OS image, built from the source pinned in the dsx-site NVKE lock, with a static management address, the node name dsx-sim-csc, a Kubernetes data volume and a kubelet pod limit of 220, for the nkectl CSC bootstrap)"`
 	NVKERepository            string        `yaml:"nvke_repository" helptext:"NVKE source repository (HTTPS) for the csc_host_os nvke image build; empty uses the repository in the dsx-site NVKE lock. No user name or token in the URL; use git_token. Not valid with csc_host_os ubuntu"`
 	HostContainer             HostContainer `yaml:"host_container" helptext:"Run the dsx-site userland (Ubuntu 24.04) in a privileged systemd container on the host"`
+	StockDPUBMC               StockDPUBMC   `yaml:"stock_dpu_bmc" helptext:"Run chosen DPF units' DPU BMCs on stock BlueField-3 BMC firmware instead of the simulated BMC"`
 }
+
+// StockDPUBMCUnits are the DPF units whose DPU BMC can run stock firmware. The CSC's own DPU is not DPF-provisioned
+// and keeps the simulated BMC.
+var StockDPUBMCUnits = []string{"dhs", "dh", "dh2", "dh3"}
+
+// StockDPUBMCFirmwareSHA256 is the BF-26.04-8 firmware package (bf3-bmc-fw.fwpkg of bf3-bmc-fw-signed 4.15.0) that
+// DANTE's stock DPU BMC build accepts.
+const StockDPUBMCFirmwareSHA256 = "b6f4c7009afd049614ab8ac041ea9bdc8fa046117b2ab507b77b655dd6149bee"
+
+// StockDPUBMC replaces the simulated DPU BMC of the named DPF units with vmctl's BlueField-3 BMC board booting the
+// vendor firmware. No unit keeps every DPU BMC simulated, which is the default. The firmware comes from firmware_file
+// on the DANTE host, from firmware_host_file on the simulator host, or from firmware_url, which the simulator host
+// downloads; whichever it is must have firmware_sha256.
+type StockDPUBMC struct {
+	Units          []string `yaml:"units" helptext:"DPF units (dhs, dh, dh2, dh3) whose DPU BMC runs stock BlueField-3 BMC firmware; empty keeps every DPU BMC simulated"`
+	LargeWrites    *bool    `yaml:"large_writes" default:"true" helptext:"Use the 128 KiB USB RShim boot FIFO, the patched vendor RShim daemon and 128 KiB batched BFB downloads for faster BFB installs; false keeps the vendor daemon unchanged"`
+	FirmwareURL    string   `yaml:"firmware_url" helptext:"HTTPS URL of the BlueField-3 BMC firmware package (bf3-bmc-fw.fwpkg) that the simulator host downloads; used when firmware_file is empty"`
+	FirmwareSHA256 string   `yaml:"firmware_sha256" default:"b6f4c7009afd049614ab8ac041ea9bdc8fa046117b2ab507b77b655dd6149bee" helptext:"SHA-256 of the firmware package"`
+	FirmwareFile   string   `yaml:"firmware_file" path:"true" helptext:"Firmware package on the DANTE host, staged to the simulator host; takes precedence over firmware_url"`
+	// FirmwareHostFile is the third source of the firmware: a file that is already on the simulator host.
+	FirmwareHostFile string `yaml:"firmware_host_file" helptext:"Firmware package that is already on the simulator host, as an absolute path there; used when firmware_file is empty, before firmware_url"`
+	RShimImage       string `yaml:"rshim_image" helptext:"Digest-pinned USB-capable RShim device package for the stock units; empty builds the RShim device from vmctl-library"`
+	UEFIVersion      string `yaml:"uefi_version" helptext:"UEFI version the stock units report for their DPU; empty uses the version of the stock BFB the site installs"`
+	BSPVersion       string `yaml:"bsp_version" helptext:"BSP version the stock units report for their DPU; empty uses the version of the stock BFB the site installs"`
+}
+
+// Enabled reports whether any unit runs stock DPU BMC firmware.
+func (s StockDPUBMC) Enabled() bool { return len(s.Units) > 0 }
+
+// LargeWritesEnabled reports whether the stock BMCs use the large USB RShim boot FIFO. It is on unless set to false.
+func (s StockDPUBMC) LargeWritesEnabled() bool { return s.LargeWrites == nil || *s.LargeWrites }
+
+// Validate rejects unit names the site does not have, repeats, and an enabled setting without a pinned firmware.
+func (s StockDPUBMC) Validate() error {
+	seen := map[string]bool{}
+	for _, unit := range s.Units {
+		known := false
+		for _, candidate := range StockDPUBMCUnits {
+			known = known || unit == candidate
+		}
+		if !known {
+			return fmt.Errorf("stock_dpu_bmc.units: %q is not a DPF unit (dhs, dh, dh2, dh3)", unit)
+		}
+		if seen[unit] {
+			return fmt.Errorf("stock_dpu_bmc.units: %q is named twice", unit)
+		}
+		seen[unit] = true
+	}
+	if !s.Enabled() {
+		return nil
+	}
+	sha256 := s.FirmwareSHA256
+	if sha256 == "" {
+		sha256 = StockDPUBMCFirmwareSHA256
+	}
+	if !firmwareSHA256.MatchString(sha256) {
+		return fmt.Errorf("stock_dpu_bmc.firmware_sha256 %q is not 64 lowercase hexadecimal characters", s.FirmwareSHA256)
+	}
+	if s.FirmwareFile == "" && s.FirmwareHostFile == "" && s.FirmwareURL == "" {
+		return fmt.Errorf("stock_dpu_bmc.units needs stock_dpu_bmc.firmware_file, stock_dpu_bmc.firmware_host_file or stock_dpu_bmc.firmware_url")
+	}
+	if s.FirmwareHostFile != "" && !hostFilePath.MatchString(s.FirmwareHostFile) {
+		return fmt.Errorf("stock_dpu_bmc.firmware_host_file %q is not an absolute path of letters, digits and ._/-", s.FirmwareHostFile)
+	}
+	if s.FirmwareFile == "" && s.FirmwareHostFile == "" && !strings.HasPrefix(s.FirmwareURL, "https://") {
+		return fmt.Errorf("stock_dpu_bmc.firmware_url %q is not an https URL", s.FirmwareURL)
+	}
+	if s.RShimImage != "" && !digestPinnedImage.MatchString(s.RShimImage) {
+		return fmt.Errorf("stock_dpu_bmc.rshim_image %q is not a digest-pinned image reference (name@sha256:...)", s.RShimImage)
+	}
+	for _, version := range []struct{ name, value string }{
+		{"stock_dpu_bmc.uefi_version", s.UEFIVersion},
+		{"stock_dpu_bmc.bsp_version", s.BSPVersion},
+	} {
+		// The value becomes a quoted YAML string in the site manifest and a line of the BMC's inventory.
+		if !reportedVersion.MatchString(version.value) {
+			return fmt.Errorf("%s must be printable ASCII without quotes or backslashes", version.name)
+		}
+	}
+	return nil
+}
+
+var (
+	hostFilePath      = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
+	digestPinnedImage = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+	reportedVersion   = regexp.MustCompile(`^[ !#-\[\]-~]*$`)
+)
 
 // HostContainer runs dsx-site's Ubuntu 24.04 userland in a privileged systemd container on the SSH target host.
 // Use it on a later Ubuntu release, or to keep the site's packages off the host; dsx-site.sh runs directly on 24.04.
@@ -90,6 +179,8 @@ func (s Site) CSCHostOSOrDefault() string {
 var (
 	operatorName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
 	commitSHA    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// firmwareSHA256 matches a SHA-256 digest as sha256sum prints it.
+	firmwareSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // Validate rejects settings the simulator cannot honor. The host container image creates one user, ubuntu, so the
@@ -129,6 +220,9 @@ func (s Site) Validate() error {
 	}
 	if operator == "root" || !operatorName.MatchString(operator) {
 		return fmt.Errorf("operator %q is not a non-root user name", s.Operator)
+	}
+	if err := s.StockDPUBMC.Validate(); err != nil {
+		return err
 	}
 	if s.ContainerEnabled() && operator != "ubuntu" {
 		return fmt.Errorf("operator %q is not supported with host_container.enabled: the host container provides only the user ubuntu", s.Operator)

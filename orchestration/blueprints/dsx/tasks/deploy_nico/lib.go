@@ -10,8 +10,10 @@ import (
 	build_nico_vm_runtime "github.com/nvidia/dante/src/dante/tasks/deploy_nico/stages/build/build_nico_vm_runtime"
 	deploy_rms "github.com/nvidia/dante/src/dante/tasks/deploy_nico/stages/simulator/deploy_rms"
 	deploy_stratum_sim "github.com/nvidia/dante/src/dante/tasks/deploy_nico/stages/simulator/deploy_stratum_sim"
+	"reflect"
 	"strings"
 
+	vmtypes "github.com/nvidia/dante/src/dante/pkg/dsx/nico_vm/types"
 	"github.com/nvidia/dante/src/dante/pkg/log"
 	"github.com/nvidia/dante/src/dante/tasks"
 	stages "github.com/nvidia/dante/src/dante/tasks/deploy_nico/stages"
@@ -60,6 +62,9 @@ type Task struct {
 func InitTask(c tasks.WorkflowConfig) (tasks.Task, error) {
 	conf := c.Tasks.DeployNico
 	if err := validateArtifactBuildStages(conf); err != nil {
+		return nil, err
+	}
+	if err := validateStockDPUBMC(conf); err != nil {
 		return nil, err
 	}
 	conf.ChartRegistry = conf.ChartRegistry.WithDefaults(c.ChartRegistryDefaults())
@@ -111,6 +116,36 @@ func (t Task) GetName() string { return TaskName }
 func validateArtifactBuildStages(conf types.Config) error {
 	if (enabled(conf.BuildNicoVmImages.Enabled) || enabled(conf.BuildNicoVmRuntime.Enabled)) && (!enabled(conf.DPFLifecycle.Enabled) || !enabled(conf.VMLifecycle)) {
 		return fmt.Errorf("VM artifact build stages require dpf_lifecycle.enabled and vm_lifecycle")
+	}
+	return nil
+}
+
+// validateStockDPUBMC rejects a stock DPU BMC selection that this task would
+// accept and then not apply, which would start the simulated BMC instead.
+func validateStockDPUBMC(conf types.Config) error {
+	selected, err := conf.PrepareNicoDpf.DPF.DPUBMC.NormalizeFRURevision()
+	if err != nil {
+		return fmt.Errorf("%s prepare-nico-dpf.dpf: %w", TaskName, err)
+	}
+	images, err := conf.BuildNicoVmImages.DPUBMC.NormalizeFRURevision()
+	if err != nil {
+		return fmt.Errorf("%s build-nico-vm-images: %w", TaskName, err)
+	}
+	for _, mapping := range []struct {
+		name string
+		bmc  *vmtypes.DPUBMCConfig
+	}{{"prepare-nico-dpf.dpf.dpu_bmc", selected}, {"build-nico-vm-images.dpu_bmc", images}} {
+		if bmc := mapping.bmc; bmc != nil && !bmc.Selected() && (enabled(bmc.EnableProxy) || enabled(bmc.LargeWrites)) {
+			return fmt.Errorf("%s %s sets options without firmware and rshim_image, so no stock DPU BMC is selected", TaskName, mapping.name)
+		}
+	}
+	// deploy passes prepare-nico-dpf's selection to its VM image build and
+	// replaces whatever the build stage itself was given.
+	if images.Selected() && (!selected.Selected() || !reflect.DeepEqual(images, selected)) {
+		return fmt.Errorf("%s takes the stock DPU BMC selection from prepare-nico-dpf.dpf.dpu_bmc and passes it to its VM image build; build-nico-vm-images.dpu_bmc differs from it and would be replaced. Set prepare-nico-dpf.dpf.dpu_bmc and remove the other", TaskName)
+	}
+	if selected.Selected() && !enabled(conf.DPFLifecycle.Enabled) {
+		return fmt.Errorf("%s prepare-nico-dpf.dpf.dpu_bmc requires dpf_lifecycle.enabled, and vm_lifecycle to build and start the VMs; without the DPF stages the selection is not applied and the simulated DPU BMC starts", TaskName)
 	}
 	return nil
 }
@@ -177,6 +212,7 @@ func (t Task) deploy(sr *stages.Results) error {
 			}
 			// Keep the generated flavor and deployment selection consistent.
 			images := c.BuildNicoVmImages
+			images.DPUBMC = c.PrepareNicoDpf.DPF.DPUBMC
 			images.DPUBootDiagnostics = c.PrepareNicoDpf.DPF.DPUBootDiagnostics
 			if _, err := timedStage("build-nico-vm-images", build_nico_vm_images.Run, w, images, sr); err != nil {
 				return err

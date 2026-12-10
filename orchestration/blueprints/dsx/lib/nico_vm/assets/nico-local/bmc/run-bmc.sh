@@ -54,6 +54,22 @@ case "$hpe_legacy_restart:$BMC_HARDWARE_PROFILE" in
   true:*) echo "BMC_HPE_ILO5_LEGACY_GRACEFUL_RESTART=true requires an hpe_* BMC_HARDWARE_PROFILE" >&2; exit 2 ;;
   *) echo "invalid BMC_HPE_ILO5_LEGACY_GRACEFUL_RESTART" >&2; exit 2 ;;
 esac
+# A host BMC's shim reaches only its own host, so vm-bmc-mock rejects an AC
+# power cycle of the tray (HPE AuxCycle), which must also power off the DPUs.
+# BMC_TRAY_POWER_SETTLE_SECONDS makes it serve the cycle by keeping the host
+# off for that many seconds, then powering it on again and answering. Set it
+# only where something else powers the tray's DPUs off while their host is
+# off: the BMC cannot check that it did. vm-bmc-mock accepts 1 to 40: its
+# backend gives the settle time and the power-on after it 45 seconds together.
+# Unset or empty passes nothing, and the BMC rejects the cycle.
+tray_settle=${BMC_TRAY_POWER_SETTLE_SECONDS:-}
+case "$tray_settle" in
+  *[!0-9]*) echo "invalid BMC_TRAY_POWER_SETTLE_SECONDS" >&2; exit 2 ;;
+esac
+case "$tray_settle:$BMC_MACHINE_ROLE" in
+  :*|*:host) ;;
+  *) echo "BMC_TRAY_POWER_SETTLE_SECONDS requires BMC_MACHINE_ROLE=host" >&2; exit 2 ;;
+esac
 # A vm-bmc-virsh shim that supports it escalates its own GracefulRestart to
 # ForceRestart when the host has not restarted after this delay, for a host
 # that ignores ACPI shutdown (for example, one sitting in firmware). The shim
@@ -63,6 +79,16 @@ esac
 restart_force_after=${VM_BMC_GRACEFUL_RESTART_FORCE_AFTER:-}
 case "$restart_force_after" in
   *[!0-9a-z.]*) echo "invalid VM_BMC_GRACEFUL_RESTART_FORCE_AFTER" >&2; exit 2 ;;
+esac
+# The serial a host BMC reports for its host (Redfish system and chassis
+# SerialNumber), for example the serial in the VM's SMBIOS. The adapter accepts
+# it only for a host BMC with the hpe_proliant_dl380a_gen11 profile. Unset or
+# empty passes nothing, which keeps bmc-mock's serial derived from the BMC's
+# MAC address; a site's expected machines may name that serial. Set it in
+# /etc/vm/environment for the BMCs that should report another one.
+chassis_serial=${BMC_CHASSIS_SERIAL:-}
+case "$chassis_serial" in
+  *[!A-Za-z0-9._-]*|-*) echo "invalid BMC_CHASSIS_SERIAL" >&2; exit 2 ;;
 esac
 
 container_name=nico-bmc
@@ -168,8 +194,14 @@ fi
 if [ "$BMC_MACHINE_ROLE" = dpu ]; then
   set -- "$@" --dpu-index "$BMC_DPU_INDEX"
 fi
+if [ -n "$chassis_serial" ]; then
+  set -- "$@" --chassis-serial "$chassis_serial"
+fi
 if [ "$hpe_legacy_restart" = true ]; then
   set -- "$@" --hpe-ilo5-legacy-graceful-restart
+fi
+if [ -n "$tray_settle" ]; then
+  set -- "$@" --tray-power-settle-seconds "$tray_settle"
 fi
 set -- "$@" --redfish-auth --cert-path /run/nico-bmc-tls
 

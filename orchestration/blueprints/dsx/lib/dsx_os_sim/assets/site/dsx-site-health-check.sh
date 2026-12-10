@@ -9,6 +9,10 @@ readonly roles=(csc dhs dh dh2 dh3)
 readonly expected_host_arch=${DSX_SITE_HOST_ARCH:-arm64}
 declare -A host_bmc_ip=([csc]=10.44.1.14 [dhs]=10.44.1.24 [dh]=10.45.1.34 [dh2]=10.45.1.44 [dh3]=10.45.1.54)
 declare -A dpu_bmc_ip=([csc]=10.44.1.11 [dhs]=10.44.1.21 [dh]=10.45.1.31 [dh2]=10.45.1.41 [dh3]=10.45.1.51)
+declare -A dpu_bmc_mac=([csc]=02:00:00:01:00:01 [dhs]=02:00:00:02:00:01 [dh]=02:00:00:03:00:01 [dh2]=02:00:00:04:00:01 [dh3]=02:00:00:05:00:01)
+# A DPF unit in stock_dpu_bmc.units has a real BMC (stock-dpu-bmc-units.sh): its checks need no credential.
+# shellcheck source=stock-dpu-bmc-units.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stock-dpu-bmc-units.sh"
 declare -A host_serial=(
   [csc]=DSX-CSC-0001
   [dhs]=DSX-DHS-0001
@@ -48,13 +52,15 @@ arch_matches() {
   esac
 }
 
-ps_output=$("$vm" ps)
 for role in "${roles[@]}"; do
   echo "CHECK: $role"
   for suffix in host host-bmc dpu dpu-bmc; do
     guest="$role-$suffix"
-    awk -v guest="$guest" '$2 == guest && $5 == "Up" { found = 1 } END { exit !found }' \
-      <<<"$ps_output" || { echo "FAIL: $guest is not running" >&2; exit 1; }
+    state=$("$vm" inspect "$guest" | jq -er '.state | strings')
+    if [[ $state != running ]]; then
+      printf 'FAIL: %s state is %s, expected running\n' "$guest" "$state" >&2
+      exit 1
+    fi
   done
 
   host_details=$("$vm" inspect "$role-host")
@@ -104,11 +110,32 @@ for role in "${roles[@]}"; do
   [[ $host_system == *'"PowerState":"On"'* ]]
   # A DHS or DH DPU BMC on its factory password (before NICo's ingest rotates it) answers 403 outside AccountService,
   # as BlueField does, and serves AccountService; that is a healthy BMC awaiting ingest.
+  if stock_dpu_bmc_unit "$role"; then
+    # Stock firmware: the site has no credential for it and its certificate is its own. A Redfish service at the BMC's
+    # address and MAC is what the site can see; the BMC's state is NICo's to read once it has ingested it.
+    stock_dpu_bmc_service_root "$role-dpu-bmc" "${dpu_bmc_ip[$role]}" "${dpu_bmc_mac[$role]}"
+    echo "PASS: $role-dpu-bmc answers Redfish on stock BlueField-3 BMC firmware"
+    echo "PASS: $role host=${host_serial[$role]} dpu=${dpu_serial[$role]}"
+    continue
+  fi
   dpu_system=$("$redfish_curl" "$role-dpu-bmc" "${dpu_bmc_ip[$role]}" \
     /redfish/v1/Systems/Bluefield --silent --show-error --write-out '\n%{http_code}')
   dpu_code=${dpu_system##*$'\n'}
-  if [[ $role != csc && $dpu_code == 403 ]] && [[ $("$redfish_curl" "$role-dpu-bmc" "${dpu_bmc_ip[$role]}" \
-      /redfish/v1/AccountService/Accounts --silent --output /dev/null --write-out '%{http_code}') == 200 ]]; then
+  if [[ $role != csc && $dpu_code == 403 ]]; then
+    collection=$("$redfish_curl" "$role-dpu-bmc" "${dpu_bmc_ip[$role]}" \
+      /redfish/v1/AccountService/Accounts --silent --show-error --write-out '\n%{http_code}')
+    if [[ ${collection##*$'\n'} != 200 ]]; then
+      account=/redfish/v1/AccountService/Accounts/root
+      [[ ${collection##*$'\n'} == 403 ]] &&
+        jq -e --arg id "$account" 'any((.error["@Message.ExtendedInfo"] // .["@Message.ExtendedInfo"] // [])[];
+          ((.MessageId // "") | test("^Base\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?\\.PasswordChangeRequired$")) and
+          .MessageArgs == [$id])' <<<"${collection%$'\n'*}" >/dev/null &&
+        "$redfish_curl" "$role-dpu-bmc" "${dpu_bmc_ip[$role]}" "$account" --fail --silent --show-error |
+          jq -e --arg id "$account" '.["@odata.id"] == $id and .PasswordChangeRequired == true' >/dev/null || {
+        echo "FAIL: $role-dpu-bmc factory password state could not be verified" >&2
+        exit 1
+      }
+    fi
     echo "PASS: $role-dpu-bmc is on its factory password (NICo's ingest rotates it)"
   else
     [[ $dpu_code == 200 && $dpu_system == *'"PowerState":"On"'* ]] || {

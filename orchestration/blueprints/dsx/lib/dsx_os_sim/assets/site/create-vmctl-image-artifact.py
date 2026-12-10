@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Create a vm.image/v1 artifact from a flattened QCOW2 disk."""
+"""Create a vm image artifact from a flattened QCOW2 disk.
+
+Without --board-flash the artifact is a vm.image/v1 archive. With it the disk must be a 128 MiB QCOW2 (checked with
+qemu-img) and the artifact is a one-layer vm.image/v2 archive, which records the disk's virtual size: vm checks that
+size for images it attaches as a board's writable flash.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ import io
 import json
 from pathlib import Path
 import shlex
+import subprocess
 import tarfile
 
 
@@ -55,6 +61,12 @@ def build_manifest(args: argparse.Namespace) -> dict[str, object]:
         "bootOnceNetwork": args.boot_once_network,
         "sshUser": "vm",
     }
+    if args.board_flash:
+        info = json.loads(subprocess.check_output(["qemu-img", "info", "--output=json", disk]))
+        if info["format"] != "qcow2" or info["virtual-size"] != 128 << 20:
+            raise ValueError("BlueField writable flash must be a 128 MiB QCOW2 disk")
+        identity = {"version": 3, "contentDigest": content_digest, "virtualSizeBytes": info["virtual-size"],
+                    **{key: value for key, value in identity.items() if key not in ("version", "contentDigest")}}
     # vmctl omits absent probes from the identity it hashes (omitempty).
     if probes is not None:
         identity["probes"] = probes
@@ -84,6 +96,13 @@ def build_manifest(args: argparse.Namespace) -> dict[str, object]:
     }
     if probes is not None:
         manifest["probes"] = probes
+    if args.board_flash:
+        layer = {key: manifest[key] for key in ("hash", "hardware", "disk", "sshUser")}
+        layer.update(identityVersion=3, virtualSizeBytes=identity["virtualSizeBytes"])
+        if probes is not None:
+            layer["probes"] = probes
+        layer["disk"]["name"] = f"layers/{image_hash.removeprefix('sha256:')}/disk.qcow2"
+        return {"schema": "vm.image/v2", "source": manifest["source"], "topHash": image_hash, "layers": [layer]}
     return manifest
 
 
@@ -97,7 +116,9 @@ def write_artifact(disk: Path, output: Path, manifest: dict[str, object]) -> Non
                 manifest_info.mode = 0o600
                 manifest_info.mtime = 0
                 archive.addfile(manifest_info, io.BytesIO(encoded))
-                disk_info = archive.gettarinfo(str(disk), arcname="disk.qcow2")
+                # A layered manifest names its disk by the layer.
+                disk_name = manifest["layers"][0]["disk"]["name"] if "layers" in manifest else "disk.qcow2"
+                disk_info = archive.gettarinfo(str(disk), arcname=disk_name)
                 disk_info.uid = disk_info.gid = 0
                 disk_info.uname = disk_info.gname = "root"
                 disk_info.mode = 0o600
@@ -108,6 +129,7 @@ def write_artifact(disk: Path, output: Path, manifest: dict[str, object]) -> Non
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--board-flash", action="store_true")
     parser.add_argument("--disk", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--name", required=True)
@@ -129,7 +151,6 @@ def main() -> None:
         raise SystemExit(f"disk must be a regular non-symlink file: {disk}")
     output.parent.mkdir(parents=True, exist_ok=True)
     write_artifact(disk, output, build_manifest(args))
-
 
 if __name__ == "__main__":
     main()

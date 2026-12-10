@@ -3,8 +3,10 @@
 
 // dsx-dpu-bmc-proxy fronts the data hall's BlueField-3 BMCs (bmc-mock) with the Redfish behavior DPF v26.8 needs and
 // bmc-mock lacks: DPU_OS SimpleUpdate (install.go), the HTTPS certificate, truststore and mTLS (state.go),
-// ResetToDefaults with PasswordChangeRequired, BmcRShim and HostRshim. Other requests are forwarded, with the
-// AccountService, Oem/Nvidia and firmware inventory replies patched. The outer host DNATs each BMC's port 443 here.
+// ResetToDefaults with PasswordChangeRequired, BmcRShim and HostRshim. It also installs the vanilla BFB of NICo's
+// native DPU_OS SimpleUpdate (native.go). Other requests are forwarded, with the AccountService, Oem/Nvidia, firmware
+// inventory and, after a native install, system BootProgress replies patched. The outer host DNATs each BMC's port
+// 443 here.
 package main
 
 import (
@@ -42,6 +44,9 @@ type bmcConfig struct {
 	Listen             string `json:"listen"`
 	UpstreamCA         string `json:"upstreamCA"`
 	UpstreamServerName string `json:"upstreamServerName"`
+	// Resolvers are the DNS servers (IP:port) of this BMC's network, which resolve the name in NICo's native ImageURI
+	// (native.go); they replace nativeInstall's.
+	Resolvers []string `json:"resolvers"`
 }
 
 type config struct {
@@ -54,7 +59,9 @@ type config struct {
 	BFBClients []string      `json:"bfbClients"`
 	BFBName    string        `json:"bfbName"`
 	Stock      *stockInstall `json:"stockInstall"`
-	BMCs       []bmcConfig   `json:"bmcs"`
+	// Native restricts where NICo's native install may fetch its BFB from (native.go); absent, the defaults apply.
+	Native *nativeInstall `json:"nativeInstall"`
+	BMCs   []bmcConfig    `json:"bmcs"`
 }
 
 type bmc struct {
@@ -63,6 +70,7 @@ type bmc struct {
 	upstream  *http.Client
 	media     *mediaStore
 	stock     *stockInstall
+	native    *nativeInstall
 	stateDir  string
 	installMu sync.Mutex
 }
@@ -85,8 +93,10 @@ func run(path string) error {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
-	if cfg.StateDir == "" || cfg.MediaListen == "" || len(cfg.BMCs) == 0 {
-		return errors.New("config needs stateDir, mediaListen and bmcs")
+	// No BMC is a valid site: every DPF unit's BMC runs stock firmware and answers for itself. The media listeners
+	// still serve the pinned BFB to DPF.
+	if cfg.StateDir == "" || cfg.MediaListen == "" {
+		return errors.New("config needs stateDir and mediaListen")
 	}
 	if cfg.Stock == nil || cfg.Stock.BFB == "" || cfg.Stock.BFBSHA256 == "" || cfg.Stock.Suffix == "" || cfg.Stock.VM == "" {
 		return errors.New("config needs stockInstall: bfb, bfbSha256, bfcfgSuffix and vm")
@@ -98,6 +108,14 @@ func run(path string) error {
 	if cfg.BFBName != "" {
 		if err := media.publishBFB(cfg.Stock.BFBSHA256, cfg.BFBName, cfg.BFBClients); err != nil {
 			return err
+		}
+	}
+	if err := cfg.Native.validate(); err != nil {
+		return err
+	}
+	for _, entry := range cfg.BMCs {
+		if err := cfg.Native.forBMC(entry).validate(); err != nil {
+			return fmt.Errorf("%s: %w", entry.Name, err)
 		}
 	}
 	listeners := append([]string{cfg.MediaListen}, cfg.MediaExtraListen...)
@@ -114,6 +132,7 @@ func run(path string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", entry.Name, err)
 		}
+		b.native = cfg.Native.forBMC(entry)
 		if entry.Host != "" && entry.DPU != "" {
 			units = append(units, powerUnit{host: entry.Host, dpu: entry.DPU, install: &b.installMu})
 		}
@@ -202,7 +221,8 @@ var (
 	truststoreEntry = regexp.MustCompile(`^/redfish/v1/Managers/[A-Za-z0-9_-]+/Truststore/Certificates/([0-9]+)$`)
 	serverCertPath  = regexp.MustCompile(`^/redfish/v1/Managers/[A-Za-z0-9_-]+/NetworkProtocol/HTTPS/Certificates/1$`)
 	inventoryPath   = regexp.MustCompile(`^/redfish/v1/UpdateService/FirmwareInventory/(DPU_UEFI|DPU_BSP|DPU_ATF|DPU_OS)$`)
-	taskPath        = regexp.MustCompile(`^/redfish/v1/TaskService/Tasks/(dsx-dpf-install-[0-9]+)$`)
+	taskPath        = regexp.MustCompile(`^/redfish/v1/TaskService/Tasks/(dsx-(?:dpf|native)-install-[0-9]+)$`)
+	systemPath      = regexp.MustCompile(`^/redfish/v1/Systems/[A-Za-z0-9_-]+$`)
 )
 
 const (
@@ -295,7 +315,8 @@ func (b *bmc) handleLocal(response http.ResponseWriter, request *http.Request, p
 }
 
 // forward relays the request to the BMC, patches the replies DPF reads (AuthMethods, BmcRShim, installed firmware
-// versions) and keeps the credentials of each successful basic-auth request, or the new password it sets.
+// versions) and the one NICo reads after a native install (the system's BootProgress), and keeps the credentials of
+// each successful basic-auth request, or the new password it sets.
 func (b *bmc) forward(response http.ResponseWriter, request *http.Request, path string, body []byte, id identity) {
 	upstream, err := b.call(request.Method, request.URL.RequestURI(), body, id, request.Header)
 	if err != nil {
@@ -334,6 +355,8 @@ func (b *bmc) forward(response http.ResponseWriter, request *http.Request, path 
 			reply = b.state.mergeRShim(reply)
 		case inventoryPath.MatchString(path):
 			reply = b.state.mergeInstalledVersion(inventoryPath.FindStringSubmatch(path)[1], reply)
+		case systemPath.MatchString(path):
+			reply = b.state.mergeNativeBoot(reply)
 		}
 	}
 	for _, name := range []string{"Content-Type", "Location", "ETag", "Allow", "Retry-After"} {

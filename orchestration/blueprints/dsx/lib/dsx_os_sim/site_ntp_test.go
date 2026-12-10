@@ -309,10 +309,10 @@ func TestSiteNTPStartsOnlyWithTheSetting(t *testing.T) {
 	script := string(content)
 	network := strings.Index(script, `bash "$ASSETS/configure-dsx-site-network.sh"`)
 	ntp := strings.Index(script, `[[ $SITE_NTP_SERVER != true ]] || bash "$ASSETS/configure-dsx-site-ntp.sh" install`)
-	services := strings.Index(script, `bash "$ASSETS/start-dsx-bmc-services.sh"`)
 	if !strings.Contains(script, `readonly SITE_NTP_SERVER=${DSX_SITE_NTP_SERVER:-false}`) {
 		t.Error("the NTP server must be off unless DSX_SITE_NTP_SERVER is set")
 	}
+	services := strings.Index(script, `bash "$ASSETS/start-dsx-bmc-services.sh"`)
 	if network < 0 || ntp < network || services < ntp {
 		t.Errorf("the NTP step must be guarded by the setting and run between the network step and the BMC services (offsets %d, %d, %d)", network, ntp, services)
 	}

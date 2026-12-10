@@ -143,8 +143,12 @@ func TestStratumSIMHealthCheckCompatibility(t *testing.T) {
 	}{
 		{"old", `check "http://localhost:9009/" "200"`, true},
 		{"fixed", `check "http://localhost:9009/livez" "200"`, true},
+		{"metrics", `check "http://localhost:9009/metrics" "200"`, true},
 		{"unknown", `check "http://localhost:9009/other" "200"`, false},
 		{"duplicate", `check "http://localhost:9009/" "http://localhost:9009/"`, false},
+		{"duplicate metrics", `check "http://localhost:9009/metrics" "http://localhost:9009/metrics"`, false},
+		{"old and metrics", `check "http://localhost:9009/" "http://localhost:9009/metrics"`, false},
+		{"fixed and metrics", `check "http://localhost:9009/livez" "http://localhost:9009/metrics"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

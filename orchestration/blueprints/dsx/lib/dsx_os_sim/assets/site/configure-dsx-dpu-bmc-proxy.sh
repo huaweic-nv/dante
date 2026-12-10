@@ -8,6 +8,18 @@
 # gateways, the URL a site config's NICo [dpf.deployments.bf3] bfb_url names. The proxy checks that DPF's install names that BFB, each BMC installs it over RShim
 # with DPF's bf.cfg and the virtual-board suffix (dpf-bfcfg/make-bfcfg-suffix.py), and the installed OS's new SSH host
 # key goes from the DPU's console to vm's managed known_hosts.
+# NICo's native install (the vanilla preingestion.bfb it installs to decommission a DPU, with no bf.cfg) is accepted
+# next to DPF's: the proxy resolves the server NICo names with the DNS of the BMC's own OOB gateway (the area's relay
+# DNS, handoff-dsx-dhcp.sh), fetches the BFB from the site's networks only, and installs the pinned BFB with the suffix
+# alone when the fetched one is a well-formed BlueField-3 BFB, whose digest it records: which build NICo publishes is
+# NICo's choice (dpu-bmc-proxy/native.go).
+#
+# A unit in stock_dpu_bmc.units (DSX_SITE_STOCK_DPU_BMC_UNITS) has a real BMC: it gets no listener, no DNAT, no
+# address follower and no power follower, so DPF and NICo reach the BMC itself at its own address and nothing here is
+# in its TLS path. Its BMC installs the BFB that DPF's registry serves, with DPF's bf.cfg as is, so the virtual-board
+# suffix has to be in that bf.cfg already: this script writes it as NICo's [dpf] extra_bfcfg_parameters
+# (state/dpf-bfcfg-extra-parameters.toml, dpf-bfcfg/site-config-bfcfg.py) for the site config NICo starts with, and
+# the proxy leaves a bf.cfg that already carries the suffix alone. The media port still serves the pinned BFB to DPF.
 set -Eeuo pipefail
 
 readonly root=${DSX_SITE_ROOT:?DSX_SITE_ROOT is required}
@@ -24,12 +36,15 @@ readonly stock_bfb_sha256=691173d8fa6926f79549683ce885347fdf0eee686b3eb54bd176af
 readonly stock_bfb_url=${DSX_SITE_STOCK_BFB_URL:-https://content.mellanox.com/BlueField/BFBs/Ubuntu24.04/$stock_bfb_name}
 readonly stock_bfb="$root/state/stock-bfb/$stock_bfb_name"
 readonly suffix="$root/state/dpu-bmc-proxy-bfcfg-suffix.sh"
+readonly site_config_fragment="$root/state/dpf-bfcfg-extra-parameters.toml"
 readonly known_hosts="$root/state/ssh/identity.known_hosts"
 # DPF's BFB download comes from the CSC and data hall clusters' networks.
 readonly bfb_clients='["10.0.0.0/8"]'
+# NICo's native install names its boot artifact server, which is in the same networks.
+readonly native_networks=$bfb_clients
 # The DPF-managed BMCs, one per DPF unit: name, bootstrap address, the proxy's listener and MAC (the follower checks
 # addresses against it). The DHS DPU's BMC is on site-oob.
-readonly bmcs=(
+readonly units=(
   "dh-dpu-bmc 10.45.1.31 $gateway:18443 02:00:00:03:00:01"
   "dh2-dpu-bmc 10.45.1.41 $gateway:18444 02:00:00:04:00:01"
   "dhs-dpu-bmc 10.44.1.21 $site_gateway:18445 02:00:00:02:00:01"
@@ -37,6 +52,20 @@ readonly bmcs=(
 )
 
 fail() { echo "configure-dsx-dpu-bmc-proxy: $*" >&2; exit 1; }
+
+# shellcheck source=stock-dpu-bmc-units.sh
+. "$assets/stock-dpu-bmc-units.sh"
+stock_dpu_bmc_units >/dev/null || fail "invalid stock_dpu_bmc.units"
+# bmcs: the units the proxy fronts. stock: the units whose BMC is the real firmware.
+bmcs=() stock=()
+for entry in "${units[@]}"; do
+  if stock_dpu_bmc_unit "${entry%%-dpu-bmc *}"; then
+    stock+=("$entry")
+  else
+    bmcs+=("$entry")
+  fi
+done
+readonly bmcs stock
 
 install -d -m 0700 "${stock_bfb%/*}"
 if ! printf '%s  %s\n' "$stock_bfb_sha256" "$stock_bfb" | sha256sum --check --status 2>/dev/null; then
@@ -50,8 +79,9 @@ fi
 # Each vmctl stack has its own guest SSH key (vmctl #329). The installed DPU OS authorizes the key of every stack with
 # a DPF DPU, so vm shell and the proxy reach each DPU with its own stack's key.
 stack_keys="$root/state/dpu-stack-keys.pub"
+# Every DPF DPU, on a stock BMC or not: one suffix serves them all.
 dpus=()
-for entry in "${bmcs[@]}"; do
+for entry in "${units[@]}"; do
   dpus+=("${entry%%-bmc *}")
 done
 bash "$assets/dpu-stack-keys.sh" "$vm" "${dpus[@]}" >"$stack_keys.pending" || fail "could not read the DPU stacks' SSH keys"
@@ -59,31 +89,43 @@ mv -f -- "$stack_keys.pending" "$stack_keys"
 [[ -s $stack_keys ]] || fail "could not read the DPU stacks' SSH public keys"
 python3 "$assets/dpf-bfcfg/make-bfcfg-suffix.py" "$root/source/dante-nico-vm/nico-local/dsx-site.yaml" \
   "$stack_keys" "$suffix"
+# With a stock BMC in the site, DPF's bf.cfg must carry the suffix itself (nothing appends it for that BMC).
+if (( ${#stock[@]} )); then
+  python3 "$assets/dpf-bfcfg/site-config-bfcfg.py" fragment "$suffix" "$site_config_fragment" ||
+    fail "could not write NICo's extra_bfcfg_parameters for the stock DPU BMCs"
+else
+  rm -f -- "$site_config_fragment"
+fi
 
 (cd "$assets/dpu-bmc-proxy" && CGO_ENABLED=0 go build -trimpath -o "$binary.pending" .)
 mv -f -- "$binary.pending" "$binary"
 install -d -m 0700 "$state"
 
 entries=()
-for entry in "${bmcs[@]}"; do
+for entry in ${bmcs[@]+"${bmcs[@]}"}; do
   read -r name address listen mac <<<"$entry"
   [[ -s $root/certificates/$name.pem ]] || fail "no captured certificate for $name"
   entries+=("$name" "$address" "$listen" "$root/certificates/$name.pem" "$mac")
 done
 python3 - "$config" "$state" "$gateway:$media_port" "$site_gateway:$media_port" "$stock_bfb" "$stock_bfb_sha256" \
-  "$stock_bfb_name" "$bfb_clients" "$suffix" "$vm" "$known_hosts" "${entries[@]}" <<'PY'
+  "$stock_bfb_name" "$bfb_clients" "$native_networks" "$suffix" "$vm" "$known_hosts" "${entries[@]}" <<'PY'
 import json, os, sys
 
-path, state, media, site_media, bfb, bfb_sha256, bfb_name, bfb_clients, suffix, vm, known_hosts, *fields = sys.argv[1:]
+(path, state, media, site_media, bfb, bfb_sha256, bfb_name, bfb_clients, native_networks, suffix, vm, known_hosts,
+ *fields) = sys.argv[1:]
 # Each BMC powers and installs the DPU of the same unit (dh-dpu-bmc: dh-dpu), whose host (dh-host) powers it: the proxy
-# stops and starts the DPU with its host, as the host's slot power does on hardware (dpu-bmc-proxy/power.go).
+# stops and starts the DPU with its host, as the host's slot power does on hardware (dpu-bmc-proxy/power.go). A BMC
+# resolves names with its OOB gateway's DNS, where its listener is: the proxy asks it for the server of NICo's native
+# install.
 bmcs = [{"name": name, "dpu": name.removesuffix("-bmc"), "host": name.removesuffix("-dpu-bmc") + "-host",
-         "address": address, "listen": listen, "upstreamCA": ca, "upstreamServerName": "library-bmc", "mac": mac}
+         "address": address, "listen": listen, "upstreamCA": ca, "upstreamServerName": "library-bmc", "mac": mac,
+         "resolvers": [listen.rsplit(":", 1)[0] + ":53"]}
         for name, address, listen, ca, mac in zip(*[iter(fields)] * 5)]
 document = {"stateDir": state, "mediaListen": media, "mediaClients": ["10.45.1.0/24", "10.44.1.0/24"],
             "mediaExtraListen": [site_media], "bfbClients": json.loads(bfb_clients), "bfbName": bfb_name,
             "stockInstall": {"bfb": bfb, "bfbSha256": bfb_sha256, "bfcfgSuffix": suffix, "vm": vm,
-                             "knownHosts": known_hosts}, "bmcs": bmcs}
+                             "knownHosts": known_hosts},
+            "nativeInstall": {"networks": json.loads(native_networks)}, "bmcs": bmcs}
 pending = path + ".pending"
 with open(pending, "w", encoding="utf-8") as handle:
     json.dump(document, handle, indent=2)
@@ -134,7 +176,17 @@ sudo systemctl enable dsx-dpu-bmc-proxy.service >/dev/null
 sudo systemctl restart dsx-dpu-bmc-proxy.service
 sudo systemctl enable --now dsx-dpu-bmc-proxy-follow.timer >/dev/null
 
-for entry in "${bmcs[@]}"; do
+# A stock BMC answers for itself: drop any DNAT an earlier configuration of this host left for its listener.
+for entry in ${stock[@]+"${stock[@]}"}; do
+  read -r name address listen mac <<<"$entry"
+  while read -r _ chain spec; do
+    [[ -n $chain ]] || continue
+    read -ra spec <<<"$spec"
+    sudo iptables -t nat -D "$chain" "${spec[@]}"
+  done < <(sudo iptables -t nat -S PREROUTING | grep -F -- "--to-destination $listen" || true)
+  echo "$name: stock BlueField-3 BMC firmware; DPF and NICo reach it directly at its own address"
+done
+for entry in ${bmcs[@]+"${bmcs[@]}"}; do
   read -r name address listen mac <<<"$entry"
   rule=(-d "$address/32" -p tcp --dport 443 -j DNAT --to-destination "$listen")
   sudo iptables -t nat -C PREROUTING "${rule[@]}" 2>/dev/null || sudo iptables -t nat -A PREROUTING "${rule[@]}"

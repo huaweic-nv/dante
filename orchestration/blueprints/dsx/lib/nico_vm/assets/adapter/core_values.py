@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Configure modeled DPF hardware through NICo-owned TOML values."""
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -55,7 +56,17 @@ def set_values(site, tables):
     return result
 
 
-def modeled_site(site, config, top_digest):
+def site_ntp_servers(values):
+    # NICo sets these servers on every BMC before it compares the BMC clock
+    # with its own. Use the NTP Service addresses DHCP already advertises.
+    configured = values['nico-dhcp']['config']['kea'].get('hookParameters', {}).get('ntpServer')
+    servers = [str(ipaddress.IPv4Address(item.strip())) for item in str(configured or '').split(',') if item.strip()]
+    if not servers:
+        raise ValueError('NICo DHCP values are missing kea.hookParameters.ntpServer')
+    return servers
+
+
+def modeled_site(site, config, top_digest, ntp_servers=()):
     current = tomllib.loads(site)
     if current.get("dpf",{}).get("enabled") is not True or current.get("allow_insecure_discovery") is not False:
         raise ValueError("prepare-nico-lab-config must enable DPF secure discovery before preparing modeled DPUs")
@@ -86,6 +97,8 @@ def modeled_site(site, config, top_digest):
         "dpf.services.fmds.extra_helm_values.podSecurityContext":{"runAsUser":0,"runAsGroup":0},
         "dpf.services.otel.extra_helm_values.transceiverExporter.image":{"repository":"192.168.50.250:32000/"+repository+"/transceiver-exporter","tag":config.get("service_image_tag") or config["image_tag"]},
     }
+    if ntp_servers:
+        tables[""]["ntp_servers"] = list(ntp_servers)
     # DPF fetches raw OCI tags while Argo CD requires SemVer. Both must use
     # the same metadata-free tag; silently encoding + as _ breaks Argo CD.
     for service,chart,image in [("dpu_agent","nico-dpu-agent","forge-dpu-agent"),("dhcp_server","nico-dhcp-server","forge-dhcp-server"),("fmds","nico-fmds","carbide-fmds"),("otel","nico-otelcol","otelcol-contrib")]:
@@ -135,7 +148,7 @@ def update(runtime, mode="update"):
     end = next((i for i in range(marker+1,len(lines)) if lines[i].strip() and len(lines[i])-len(lines[i].lstrip()) <= indent),len(lines))
     site = textwrap.dedent(''.join(lines[marker+1:end]))
     digest = "0"*64 if mode == "check" else (runtime/"install-images/dpu/top-hash").read_text().strip().removeprefix("sha256:")
-    updated = modeled_site(site,config,digest)
+    updated = modeled_site(site,config,digest,site_ntp_servers(yaml.safe_load(text)))
     backup = runtime/"backups/nico-core-values.yaml"
     if mode != "check" and not backup.exists():
         backup.write_text(text)

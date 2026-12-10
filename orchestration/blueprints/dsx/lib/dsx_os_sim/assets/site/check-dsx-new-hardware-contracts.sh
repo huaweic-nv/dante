@@ -13,6 +13,10 @@ declare -A host_bmc_mac=([csc]=02:00:00:01:00:04 [dhs]=02:00:00:02:00:04 [dh]=02
 declare -A dpu_system_nic_mac=([csc]=02:00:00:01:00:03 [dhs]=02:00:00:02:00:03 [dh]=02:00:00:03:00:03 [dh2]=02:00:00:04:00:03 [dh3]=02:00:00:05:00:03)
 declare -A dpu_bmc_mac=([csc]=02:00:00:01:00:01 [dhs]=02:00:00:02:00:01 [dh]=02:00:00:03:00:01 [dh2]=02:00:00:04:00:01 [dh3]=02:00:00:05:00:01)
 
+# A DPF unit in stock_dpu_bmc.units has a real BMC (stock-dpu-bmc-units.sh): its checks need no credential.
+# shellcheck source=stock-dpu-bmc-units.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stock-dpu-bmc-units.sh"
+
 json_value() {
   python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
 }
@@ -47,6 +51,17 @@ for role in "${roles[@]}"; do
   dip=${dpu_bmc_ip[$role]}
   rm -f -- "${dpu_config:-}"
   dpu_config=
+  if stock_dpu_bmc_unit "$role"; then
+    # Stock firmware keeps its factory account until NICo's ingest: the site must not log in, set a password or reset
+    # it (a factory reset restarts the BMC and wipes what the site wrote to its flash). The host BMC's contracts hold
+    # as for any unit; for the DPU BMC the site checks that a Redfish service answers at the BMC's address and MAC.
+    test "$(redfish_value "$role-host-bmc" "$hip" /redfish/v1/Systems/1/EthernetInterfaces/DA000000 MACAddress)" = "${host_system_nic_mac[$role]}"
+    test "$(redfish_value "$role-host-bmc" "$hip" /redfish/v1/Managers/1/EthernetInterfaces/1 MACAddress)" = "${host_bmc_mac[$role]}"
+    stock_dpu_bmc_service_root "$role-dpu-bmc" "$dip" "${dpu_bmc_mac[$role]}"
+    printf 'PASS %s NIC discovery (host BMC; the DPU BMC answers Redfish at its MAC on stock firmware)\n' "$role"
+    printf 'SKIP %s BF3 identity/firmware/DpuMode/HostRshim and DPU-BMC ResetToDefaults: stock firmware, no site credential\n' "$role"
+    continue
+  fi
   if [[ $role != csc ]] && factory_state "$role-dpu-bmc" "$dip"; then
     dpu_config=$(mktemp)
     chmod 0600 "$dpu_config"

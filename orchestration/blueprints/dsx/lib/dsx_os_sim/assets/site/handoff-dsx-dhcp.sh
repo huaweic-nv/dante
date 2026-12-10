@@ -12,6 +12,9 @@
 # The data hall's records are also answered to tenant VPCs (dsx-site-dh-tenant-dns.service).
 # Relay also moves the area's DHS/DH BMCs to DHCP (NICo leases BMC addresses, as on a real site) and, for the
 # site area, stops csc-host taking a second admin lease from NICo; local restores both.
+# A stock DPU BMC (stock_dpu_bmc.units) is not touched: its firmware only ever uses DHCP, and its short bootstrap
+# lease (configure-dsx-site-dhcp.sh) makes it ask NICo within minutes of a relay. After "local" it keeps its NICo
+# address until that lease's renewal, when the bootstrap DHCP refuses it and leases the bootstrap address again.
 # Usage: [DSX_DHCP_AREA=site|dh] handoff-dsx-dhcp.sh relay NICO_DHCP_IP [NAME=IP|ZONE/IP ...]
 #        [DSX_DHCP_AREA=site|dh] handoff-dsx-dhcp.sh local
 set -euo pipefail
@@ -22,6 +25,11 @@ readonly ipv4='[0-9]+(\.[0-9]+){3}'
 readonly name='[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
 
 readonly vm=${VM_BIN:-${DSX_SITE_OPERATOR_HOME:-$HOME}/vm}
+# The setting, or what the deploy recorded when a hook calls this script by itself (stock-dpu-bmc-units.sh).
+# shellcheck source=stock-dpu-bmc-units.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stock-dpu-bmc-units.sh"
+readonly stock_units=" ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} "
+stock_bmc() { [[ $1 == *-dpu-bmc && $stock_units == *" ${1%-dpu-bmc} "* ]]; }
 case $area in
   site) gateways=(10.44.0.1 10.44.1.1) dns_service=dsx-site-dns.service
     bmcs=(dhs-host-bmc:02:00:00:02:00:04:host dhs-dpu-bmc:02:00:00:02:00:01:dpu) ;;
@@ -112,6 +120,10 @@ done
 for entry in "${bmcs[@]}"; do
   bmc=${entry%%:*} rest=${entry#*:} kind=${entry##*:}
   mac=${rest%:*}
+  if stock_bmc "$bmc"; then
+    echo "$bmc: stock firmware leases its own address; nothing to switch for $1"
+    continue
+  fi
   if ! printf '%s %s %s\n' "$1" "$mac" "$kind" | "$vm" shell "$bmc" -- sudo sh -c '
     set -eu
     read -r mode mac kind

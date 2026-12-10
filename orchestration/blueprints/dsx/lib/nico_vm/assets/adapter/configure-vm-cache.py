@@ -33,6 +33,9 @@ def configure_project(state):
         config["artifact-tag"] = tag
     else:
         config.pop("artifact-tag", None)
+    if not config["artifact-registry"] and not config["artifact-publish"]:
+        # Plain vmctl accepts its native project settings in source-only mode.
+        del config["artifact-registry"], config["artifact-publish"]
     with tempfile.NamedTemporaryFile(mode="w", dir=state, prefix=".vm.cfg-", delete=False) as output:
         temporary = Path(output.name)
         yaml.safe_dump(config, output, sort_keys=False)

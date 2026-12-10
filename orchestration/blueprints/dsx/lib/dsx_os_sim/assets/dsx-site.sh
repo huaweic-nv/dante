@@ -36,14 +36,53 @@ readonly VMCTL_LIBRARY_REPOSITORY=${DSX_SITE_VMCTL_LIBRARY_REPOSITORY:-https://g
 # The vmctl_revision and vmctl_library_revision settings replace these pins.
 readonly VMCTL_PIN=875e656b22c99690d3af74df815bdec0f24e05fd
 readonly VMCTL_LIBRARY_PIN=37c96f48f6b4e17ce84c27d1e6f798f3f77f9533
-readonly VMCTL_REVISION=${DSX_SITE_VMCTL_REVISION:-$VMCTL_PIN}
-readonly VMCTL_LIBRARY_REVISION=${DSX_SITE_VMCTL_LIBRARY_REVISION:-$VMCTL_LIBRARY_PIN}
+# TEMPORARY second pair, for a site with a stock DPU BMC unit only: vmctl main with the BlueField-3 BMC board and its
+# IPMB receive fix (#372), and vmctl-library main with the bluefield-fru device that serves content-sized areas
+# (#81). The pins above have neither. The site builds from this pair when stock_dpu_bmc.units names a unit and
+# neither vmctl_revision nor vmctl_library_revision is set; one of the two settings alone keeps the pins above for
+# the other, since only the pair is qualified together. A site without a stock unit never reads these three lines.
+# Retire them, native-devices-*-stock-dpu-bmc.lock.json and their UPSTREAM.md rows when the pins above move to
+# commits that have the board and the device.
+readonly STOCK_DPU_BMC_VMCTL_PIN=a11c65ef77ebe772c8d44b0099852aa7f6eec8da
+readonly STOCK_DPU_BMC_VMCTL_LIBRARY_PIN=26b623dda122ff8298502df5f36c9d456ddc2333
+readonly STOCK_DPU_BMC_VM_SOURCE_SHA256=0f71352f8be9830540fe347e4378247a19754b754fd24325f320b7cbe591837b
+PIN_SET=default PINNED_VMCTL=$VMCTL_PIN PINNED_VMCTL_LIBRARY=$VMCTL_LIBRARY_PIN
+if [[ -n ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} && -z ${DSX_SITE_VMCTL_REVISION:-} && -z ${DSX_SITE_VMCTL_LIBRARY_REVISION:-} ]]; then
+  PIN_SET=stock-dpu-bmc PINNED_VMCTL=$STOCK_DPU_BMC_VMCTL_PIN PINNED_VMCTL_LIBRARY=$STOCK_DPU_BMC_VMCTL_LIBRARY_PIN
+fi
+readonly PIN_SET PINNED_VMCTL PINNED_VMCTL_LIBRARY
+readonly VMCTL_REVISION=${DSX_SITE_VMCTL_REVISION:-$PINNED_VMCTL}
+readonly VMCTL_LIBRARY_REVISION=${DSX_SITE_VMCTL_LIBRARY_REVISION:-$PINNED_VMCTL_LIBRARY}
 # Catalog tags name a pin by its first 12 characters, and another commit in full.
 VMCTL_TAG=$VMCTL_REVISION VMCTL_LIBRARY_TAG=$VMCTL_LIBRARY_REVISION
-[[ $VMCTL_TAG != "$VMCTL_PIN" ]] || VMCTL_TAG=${VMCTL_PIN:0:12}
-[[ $VMCTL_LIBRARY_TAG != "$VMCTL_LIBRARY_PIN" ]] || VMCTL_LIBRARY_TAG=${VMCTL_LIBRARY_PIN:0:12}
+[[ $VMCTL_TAG != "$PINNED_VMCTL" ]] || VMCTL_TAG=${PINNED_VMCTL:0:12}
+[[ $VMCTL_LIBRARY_TAG != "$PINNED_VMCTL_LIBRARY" ]] || VMCTL_LIBRARY_TAG=${PINNED_VMCTL_LIBRARY:0:12}
 readonly VMCTL_TAG VMCTL_LIBRARY_TAG
 readonly VM_SOURCE_SHA256=bf5f7a9924900ae8a217d71349c1f2276777bb03a660e6020310a2ce9a61c3a0
+# The reference digest of the pinned pair in use.
+PINNED_VM_SOURCE_SHA256=$VM_SOURCE_SHA256
+[[ $PIN_SET == default ]] || PINNED_VM_SOURCE_SHA256=$STOCK_DPU_BMC_VM_SOURCE_SHA256
+readonly PINNED_VM_SOURCE_SHA256
+# stock_dpu_bmc: the DPF units whose DPU BMC runs stock BlueField-3 BMC firmware. Empty, the default, keeps every
+# DPU BMC simulated and none of the settings below is read.
+readonly STOCK_DPU_BMC_UNITS=${DSX_SITE_STOCK_DPU_BMC_UNITS:-}
+readonly STOCK_DPU_BMC_LARGE_WRITES=${DSX_SITE_STOCK_DPU_BMC_LARGE_WRITES:-true}
+readonly STOCK_DPU_BMC_FIRMWARE_SHA256=${DSX_SITE_STOCK_DPU_BMC_FIRMWARE_SHA256:-}
+readonly STOCK_DPU_BMC_FIRMWARE_URL=${DSX_SITE_STOCK_DPU_BMC_FIRMWARE_URL:-}
+readonly STOCK_DPU_BMC_FIRMWARE_FILE=${DSX_SITE_STOCK_DPU_BMC_FIRMWARE_FILE:-}
+# Slot power for those units (site/dpu-power-follow.py): observe logs when a unit's host is powered off and changes
+# nothing, enforce stops the unit's DPU with its host and starts it again, off installs nothing.
+readonly STOCK_DPU_BMC_POWER_FOLLOW=${DSX_SITE_STOCK_DPU_BMC_POWER_FOLLOW:-observe}
+# What a stock DPU BMC reports for its DPU's firmware: the versions of the stock BFB the site installs
+# (configure-dsx-dpu-bmc-proxy.sh pins the same bundle; DANTE's stock-bfb.json names its versions).
+# stock_dpu_bmc.uefi_version and bsp_version replace the first two, for a BFB whose DPF expects other values.
+readonly STOCK_DPU_BMC_UEFI_VERSION=${DSX_SITE_STOCK_DPU_BMC_UEFI_VERSION:-4.15.0-19-g37c6f5adb2}
+readonly STOCK_DPU_BMC_BSP_VERSION=${DSX_SITE_STOCK_DPU_BMC_BSP_VERSION:-4.15.0.13977}
+# stock_dpu_bmc.rshim_image: a digest-pinned RShim device package instead of the vmctl-library build.
+readonly STOCK_DPU_BMC_RSHIM_IMAGE=${DSX_SITE_STOCK_DPU_BMC_RSHIM_IMAGE:-}
+# The NIC version matches the modeled NIC inventory in the simulated BMC stack.
+readonly STOCK_BFB_VERSIONS=("uefi=$STOCK_DPU_BMC_UEFI_VERSION" "bsp=$STOCK_DPU_BMC_BSP_VERSION" "atf=4.15.0-4-g419fbf393"
+  "os=Ubuntu 24.04.4 LTS" "nic=32.47.3576")
 readonly GO_VERSION=1.26.10
 readonly GO_SHA256=195f18be92553fb272b9c4f9fca6e67b6a04d8831bf6c4b918ac70982fadb444
 # vmctl's own QEMU build and device Go, which the emulated BlueFields (native mlx5 device) run on.
@@ -57,7 +96,10 @@ readonly ASSETS_ROOT=${DSX_SITE_ASSETS_DIR:?DSX_SITE_ASSETS_DIR is required}
 # stages beside them.
 readonly ASSETS="$ASSETS_ROOT/site"
 readonly DANTE_ASSETS="$ASSETS_ROOT/dante"
-readonly NATIVE_DEVICES_LOCK="$ASSETS/native-devices-$OUTER_ARCH.lock.json"
+# The native-device lock of the pinned pair in use.
+NATIVE_DEVICES_LOCK="$ASSETS/native-devices-$OUTER_ARCH.lock.json"
+[[ $PIN_SET == default ]] || NATIVE_DEVICES_LOCK="$ASSETS/native-devices-$OUTER_ARCH-$PIN_SET.lock.json"
+readonly NATIVE_DEVICES_LOCK
 readonly VMCTL_IMAGE_LOCK="$ASSETS/vmctl-images-$OUTER_ARCH.lock.json"
 # csc-host's OS (the csc_host_os setting): nvke, the NVKE node OS image that stage_dante_topology_images builds from
 # source (site/nvke), or ubuntu, the site's node image. The tasks set DSX_SITE_CSC_HOST_OS=nvke for the task default
@@ -116,6 +158,7 @@ as_operator() {
     DSX_SITE_WORK_DIR="$WORK_DIR" \
     DSX_SITE_SECRETS_DIR="$RUNTIME_SECRETS" \
     DSX_SITE_ROOT="$ROOT" \
+    DSX_SITE_STOCK_DPU_BMC_UNITS="$STOCK_DPU_BMC_UNITS" \
     GOPROXY="$GOPROXY_URL" \
     DSX_SITE_GOPROXY="$GOPROXY_URL" \
     DSX_SITE_UBUNTU_ARCHIVE_URL="$UBUNTU_ARCHIVE_URL" \
@@ -144,8 +187,8 @@ fetch_commit() {
 build_vm_source() {
   local output=$1 work vmctl_from=main library_from=main
   # VM-SOURCE.md names a commit other than the pin by its setting.
-  [[ $VMCTL_REVISION == "$VMCTL_PIN" ]] || vmctl_from=vmctl_revision
-  [[ $VMCTL_LIBRARY_REVISION == "$VMCTL_LIBRARY_PIN" ]] || library_from=vmctl_library_revision
+  [[ $VMCTL_REVISION == "$PINNED_VMCTL" ]] || vmctl_from=vmctl_revision
+  [[ $VMCTL_LIBRARY_REVISION == "$PINNED_VMCTL_LIBRARY" ]] || library_from=vmctl_library_revision
   work=$(mktemp -d)
   catalog_git clone --quiet "$VMCTL_REPOSITORY" "$work/vmctl" || { rm -rf -- "$work"; return 1; }
   catalog_git clone --quiet "$VMCTL_LIBRARY_REPOSITORY" "$work/vmctl-library" || { rm -rf -- "$work"; return 1; }
@@ -237,7 +280,9 @@ vmctl_image_tag() {
     node) files+=("$ASSETS/node-first-boot.sh" "$ASSETS/ubuntu-node.packages") ;;
     bmc)
       files+=("$DANTE_HARDWARE"/nico-local/bmc/{run-bmc.sh,first-boot.sh,vm-nico-bmc.service}
-        "$ASSETS/ubuntu-bmc.packages" "$ASSETS/build-dante-bmc-image.sh" "$ASSETS/build-bmc-image-guest.sh")
+        "$DANTE_HARDWARE"/nico-local/bmc/{reset-network.sh,vm-bmc-reset-network.service}
+        "$ASSETS/ubuntu-bmc.packages" "$ASSETS/build-dante-bmc-image.sh" "$ASSETS/build-bmc-image-guest.sh"
+        "$ASSETS/vm-nico-bmc-reset-network.conf")
       mapfile -t -O "${#files[@]}" files < <(find "$DANTE_HARDWARE/nico-local/bmc-mock" -type f | LC_ALL=C sort)
       values+=("vmctl=$VMCTL_REVISION" "vmctl-library=$VMCTL_LIBRARY_REVISION")
       ;;
@@ -615,11 +660,11 @@ stage_source() {
   local tag="vmctl-$VMCTL_TAG-library-$VMCTL_LIBRARY_TAG"
   local vm_source_archive="$CATALOG/vm-source-$tag.tar.gz" vm_source="pinned VM source"
   # The pins are "pinned"; a build from the revision settings is named by them.
-  if [[ $VMCTL_REVISION != "$VMCTL_PIN" && $VMCTL_LIBRARY_REVISION != "$VMCTL_LIBRARY_PIN" ]]; then
+  if [[ $VMCTL_REVISION != "$PINNED_VMCTL" && $VMCTL_LIBRARY_REVISION != "$PINNED_VMCTL_LIBRARY" ]]; then
     vm_source="VM source of vmctl_revision and vmctl_library_revision"
-  elif [[ $VMCTL_REVISION != "$VMCTL_PIN" ]]; then
+  elif [[ $VMCTL_REVISION != "$PINNED_VMCTL" ]]; then
     vm_source="VM source of vmctl_revision"
-  elif [[ $VMCTL_LIBRARY_REVISION != "$VMCTL_LIBRARY_PIN" ]]; then
+  elif [[ $VMCTL_LIBRARY_REVISION != "$PINNED_VMCTL_LIBRARY" ]]; then
     vm_source="VM source of vmctl_library_revision"
   fi
   if [[ -f "$MARKERS/source-$PAYLOAD_SHA256" && -f "$SOURCE/go.mod" ]]; then
@@ -628,8 +673,8 @@ stage_source() {
     catalog_get vm-source "$tag" "$vm_source_archive" build_vm_source
     # The reference digest is the one of the pins' VM source.
     if [[ $vm_source == "pinned VM source" ]] &&
-      ! printf '%s  %s\n' "$VM_SOURCE_SHA256" "$vm_source_archive" | sha256sum --check --status; then
-      log "VM source archive digest differs from the dsx-site reference ($VM_SOURCE_SHA256); continuing"
+      ! printf '%s  %s\n' "$PINNED_VM_SOURCE_SHA256" "$vm_source_archive" | sha256sum --check --status; then
+      log "VM source archive digest differs from the dsx-site reference ($PINNED_VM_SOURCE_SHA256); continuing"
     fi
     rm -rf -- "$SOURCE"
     mkdir -p "$SOURCE"
@@ -771,18 +816,18 @@ fetch_native_input() {
   case $key in
     nativeQemu)
       builder=build_native_qemu
-      tag=$3 pinned=$VMCTL_PIN
-      [[ $VMCTL_REVISION == "$VMCTL_PIN" ]] || pinned=""
+      tag=$3 pinned=$PINNED_VMCTL
+      [[ $VMCTL_REVISION == "$PINNED_VMCTL" ]] || pinned=""
       ;;
     mlx5OptionRom)
       builder=build_mlx5_rom
-      tag="vmctl-library-$VMCTL_LIBRARY_TAG" pinned=$VMCTL_LIBRARY_PIN
-      [[ $VMCTL_LIBRARY_REVISION == "$VMCTL_LIBRARY_PIN" ]] || pinned=""
+      tag="vmctl-library-$VMCTL_LIBRARY_TAG" pinned=$PINNED_VMCTL_LIBRARY
+      [[ $VMCTL_LIBRARY_REVISION == "$PINNED_VMCTL_LIBRARY" ]] || pinned=""
       ;;
     rshimLoader)
       builder=build_rshim_loader
-      tag="vmctl-library-$VMCTL_LIBRARY_TAG" pinned=$VMCTL_LIBRARY_PIN
-      [[ $VMCTL_LIBRARY_REVISION == "$VMCTL_LIBRARY_PIN" ]] || pinned=""
+      tag="vmctl-library-$VMCTL_LIBRARY_TAG" pinned=$PINNED_VMCTL_LIBRARY
+      [[ $VMCTL_LIBRARY_REVISION == "$PINNED_VMCTL_LIBRARY" ]] || pinned=""
       ;;
     *) fail "unknown native-device input: $key" ;;
   esac
@@ -804,7 +849,7 @@ stage_native_devices() {
     sed -n 's/^Native QEMU: .* (build \([0-9a-f]\{64\}\))$/\1/p')
   # vmctl derives the build ID from its QEMU source and names the installed QEMU by it, so the ID is the catalog tag.
   # The lock's build ID applies to the pinned vmctl only; another vmctl commit brings its own build.
-  [[ -n $build_id && ( $VMCTL_REVISION != "$VMCTL_PIN" || $build_id == "$want_build" ) ]] ||
+  [[ -n $build_id && ( $VMCTL_REVISION != "$PINNED_VMCTL" || $build_id == "$want_build" ) ]] ||
     fail "the pinned native QEMU ($want_build) does not match this vmctl's build (${build_id:-unknown})"
   if [[ ! -d $VM_NATIVE_QEMU_ROOT/$build_id ]]; then
     temporary=$(mktemp -d)
@@ -1018,8 +1063,108 @@ install_site_stack() {
   log "host_ksm: guests with virtualization=on start with mem-merge=off"
 }
 
+# Prepare stock BlueField-3 BMC firmware for the named units' DPU BMCs, whose simulated BMCs the site manifest $1
+# names: verify the vendor firmware, build its boot flash and each unit's writable flash (DANTE's stock_dpu_bmc.py)
+# and import the writable flashes as vm images. attach_stock_dpu_bmc then rewrites the units' role manifests. Runs
+# only with stock_dpu_bmc.units set.
+stage_stock_dpu_bmc() {
+  local manifest=$1 directory="$STATE/stock-dpu-bmc" firmware="$STATE/stock-dpu-bmc/bf3-bmc-fw.fwpkg"
+  local unit mac tool units=() unit_arguments=() large=()
+  read -r -a units <<<"$STOCK_DPU_BMC_UNITS"
+  [[ $STOCK_DPU_BMC_FIRMWARE_SHA256 =~ ^[0-9a-f]{64}$ ]] || fail "stock_dpu_bmc.firmware_sha256 is not a SHA-256"
+  [[ $STOCK_DPU_BMC_LARGE_WRITES == true || $STOCK_DPU_BMC_LARGE_WRITES == false ]] ||
+    fail "stock_dpu_bmc.large_writes must be true or false"
+  # The VM source must have what the stock BMC runs on. The dsx-site pins predate all three; vmctl_revision and
+  # vmctl_library_revision select newer commits.
+  grep -q '"bluefield3-bmc"' "$SOURCE/internal/domain/platform.go" 2>/dev/null ||
+    fail "stock_dpu_bmc.units: this vmctl has no bluefield3-bmc board; set vmctl_revision to a commit that has it"
+  grep -rqs 'usb_only' "$SOURCE/devices/rshim" ||
+    fail "stock_dpu_bmc.units: this vmctl-library has no USB RShim; set vmctl_library_revision to a commit that has it"
+  # The FRU device behind the stock BMCs' inventory is vmctl-library's. The firmware reads its network inventory in
+  # 25-byte requests and does not retry one that fails, so the device must serve areas sized to their text.
+  [[ -f "$SOURCE/devices/bluefield-fru/go.mod" ]] ||
+    fail "stock_dpu_bmc.units: this vmctl-library has no bluefield-fru device; set vmctl_library_revision to a commit that has it"
+  ! grep -qs 'make(\[\]byte, 3200)' "$SOURCE/devices/bluefield-fru/ipmb.go" ||
+    fail "stock_dpu_bmc.units: this vmctl-library's bluefield-fru device serves fixed 3200-byte network areas, which the stock firmware does not read reliably; set vmctl_library_revision to a commit whose device sizes them to their text"
+  for tool in mkfs.jffs2 unsquashfs qemu-img; do
+    command -v "$tool" >/dev/null || fail "stock_dpu_bmc.units: $tool is not installed (mtd-utils, squashfs-tools, qemu-utils)"
+  done
+  python3 -c 'import yaml' 2>/dev/null || fail "stock_dpu_bmc.units: PyYAML is not installed (python3-yaml)"
+  # Large writes build DANTE's batching BFB writer for the BMC with the staged Go toolchain.
+  [[ $STOCK_DPU_BMC_LARGE_WRITES == false || -f "$DANTE_ASSETS/stock-dpu-bmc/bf3-bfb-writer.go" ]] ||
+    fail "stock_dpu_bmc.large_writes: DANTE's BFB writer is not staged"
+  install -d -m 0755 -o "$OPERATOR" -g "$OPERATOR" "$directory"
+  if ! printf '%s  %s\n' "$STOCK_DPU_BMC_FIRMWARE_SHA256" "$firmware" | sha256sum --check --status 2>/dev/null; then
+    rm -f -- "$firmware" "$firmware.pending"
+    if [[ -n $STOCK_DPU_BMC_FIRMWARE_FILE ]]; then
+      [[ -f $STOCK_DPU_BMC_FIRMWARE_FILE && ! -L $STOCK_DPU_BMC_FIRMWARE_FILE ]] ||
+        fail "invalid stock DPU BMC firmware input"
+      install -m 0644 "$STOCK_DPU_BMC_FIRMWARE_FILE" "$firmware.pending"
+    else
+      [[ $STOCK_DPU_BMC_FIRMWARE_URL == https://* ]] || fail "stock_dpu_bmc.firmware_url is not an https URL"
+      curl --fail --silent --show-error --location --retry 3 --output "$firmware.pending" \
+        "$STOCK_DPU_BMC_FIRMWARE_URL" || fail "could not download the stock DPU BMC firmware"
+    fi
+    printf '%s  %s\n' "$STOCK_DPU_BMC_FIRMWARE_SHA256" "$firmware.pending" | sha256sum --check --status ||
+      fail "the stock DPU BMC firmware does not have stock_dpu_bmc.firmware_sha256"
+    chown "$OPERATOR:$OPERATOR" "$firmware.pending"
+    mv -f -- "$firmware.pending" "$firmware"
+  fi
+  for unit in "${units[@]}"; do
+    # The unit's BMC keeps the management MAC of the simulated BMC it replaces.
+    mac=$(awk -v entry="  $unit-dpu-bmc:" '$0 == entry {found = 1; next} found && /^  [a-z0-9-]+:$/ {exit}
+      found && match($0, /mac: "[0-9a-f:]+"/) {print substr($0, RSTART + 6, 17); exit}' "$manifest")
+    [[ $mac =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || fail "stock_dpu_bmc.units: the site manifest has no $unit-dpu-bmc NIC"
+    unit_arguments+=(--unit "$unit=$mac")
+  done
+  [[ $STOCK_DPU_BMC_LARGE_WRITES == false ]] || large=(--large-writes)
+  as_operator python3 "$ASSETS/build-stock-dpu-bmc-flash.py" --adapter "$DANTE_ASSETS/stock-dpu-bmc" \
+    --firmware "$firmware" --sha256 "$STOCK_DPU_BMC_FIRMWARE_SHA256" --directory "$directory" \
+    "${unit_arguments[@]}" "${large[@]}" || fail "could not build the stock DPU BMC flash images"
+  # Each unit's writable flash becomes a vm image under the tag the unit's role manifest will name (DANTE's
+  # attach_unit computes the same tag). The site imports its images as archives and has no image build tooling on the host, so the flash
+  # is wrapped the way the site's other disks are (create-vmctl-image-artifact.py) and imported. vm accepts a board's
+  # writable flash only at 128 MiB, which --board-flash checks and records.
+  local fifo=128 tag
+  [[ $STOCK_DPU_BMC_LARGE_WRITES == true ]] || fifo=8
+  local argument
+  for argument in "${unit_arguments[@]}"; do
+    [[ $argument != --unit ]] || continue
+    unit=${argument%%=*} mac=${argument#*=}
+    tag="nico-local/bf3-rw-flash:${mac//:/-}-$fifo"
+    [[ -f "$directory/$unit/inputs/flash.qcow2" ]] || fail "stock_dpu_bmc.units: no writable flash was built for $unit"
+    as_operator python3 "$ASSETS/create-vmctl-image-artifact.py" --disk "$directory/$unit/inputs/flash.qcow2" \
+      --output "$directory/$unit/image.tar.gz" --name "bf3-rw-flash-$unit" --arch aarch64 --cpus 2 --memory-mib 1024 --board-flash ||
+      fail "could not wrap the writable flash of $unit as a vm image"
+    as_operator "$ROOT/bin/vm" --state-dir "$STATE" image import "$directory/$unit/image.tar.gz" --tag "$tag" --replace \
+      </dev/null >"$directory/$unit/import.log" 2>&1 ||
+      { cat -- "$directory/$unit/import.log" >&2; fail "vm image import of the writable flash of $unit failed"; }
+  done
+}
+
+# Put the named units' DPU BMCs on the stock firmware stage_stock_dpu_bmc prepared, in their role manifests
+# $1/stack-<unit>.yaml: DANTE's attach_unit rewrites each unit's BMC, RShim and FRU entries (stock-dpu-bmc-roles.py).
+attach_stock_dpu_bmc() {
+  local role_dir=$1 directory="$STATE/stock-dpu-bmc" unit version arguments=()
+  for unit in $STOCK_DPU_BMC_UNITS; do
+    arguments+=(--unit "$unit")
+  done
+  for version in "${STOCK_BFB_VERSIONS[@]}"; do
+    arguments+=(--version "$version")
+  done
+  [[ $STOCK_DPU_BMC_LARGE_WRITES == false ]] || arguments+=(--large-writes)
+  [[ -z $STOCK_DPU_BMC_RSHIM_IMAGE ]] || arguments+=(--rshim-image "$STOCK_DPU_BMC_RSHIM_IMAGE")
+  as_operator python3 "$ASSETS/stock-dpu-bmc-roles.py" attach --adapter "$DANTE_ASSETS/stock-dpu-bmc" \
+    --state "$STATE" --role-dir "$role_dir" --vmctl-source "$SOURCE" \
+    "${arguments[@]}" ||
+    fail "could not put the DPU BMCs of $STOCK_DPU_BMC_UNITS on stock firmware in their role manifests"
+  # For the site scripts that a bring-up hook runs by itself, without the deploy's settings (stock-dpu-bmc-units.sh).
+  printf '%s\n' "$STOCK_DPU_BMC_UNITS" | as_operator tee "$directory/units" >/dev/null
+  log "DPU BMCs on stock BlueField-3 BMC firmware: $STOCK_DPU_BMC_UNITS (large writes: $STOCK_DPU_BMC_LARGE_WRITES, FRU device: vmctl-library)"
+}
+
 stage_topology() {
-  local image_lock stack node_image role_dir role_manifests
+  local image_lock stack node_image role_dir role_manifests bmc_image
   stack="$ASSETS/stack-$OUTER_ARCH.yaml"
   # The images stage_dante_topology_images resolved from the catalog; import-vmctl-images.sh imports them.
   image_lock="$STATE/vmctl-images.json"
@@ -1028,6 +1173,7 @@ stage_topology() {
   as_operator systemctl --user start vm-daemon.service
   as_operator test -S "/run/user/$OPERATOR_UID/vm/daemon.sock" || fail "the VM daemon did not start"
   node_image=nico-local/node-arm64
+  role_dir="$DANTE_HARDWARE/nico-local/dsx-site-roles"
   if [[ ! -f "$MARKERS/topology-$PAYLOAD_SHA256" ]]; then
     if [[ $CSC_HOST_OS == nvke ]]; then
       # csc-host on the NVKE node image, with a static management address and its node name.
@@ -1036,9 +1182,11 @@ stage_topology() {
       stack="$ROOT/dsx-site-nvke.yaml"
     fi
     install_site_stack "$stack" "$DANTE_HARDWARE/nico-local/dsx-site.yaml"
-    role_dir="$DANTE_HARDWARE/nico-local/dsx-site-roles"
+    rm -f -- "$STATE/stock-dpu-bmc/units"
+    [[ -z $STOCK_DPU_BMC_UNITS ]] || stage_stock_dpu_bmc "$DANTE_HARDWARE/nico-local/dsx-site.yaml"
     as_operator python3 "$ASSETS/split-dsx-site-stack.py" \
       "$DANTE_HARDWARE/nico-local/dsx-site.yaml" "$role_dir"
+    [[ -z $STOCK_DPU_BMC_UNITS ]] || attach_stock_dpu_bmc "$role_dir"
     role_manifests="$role_dir/stack-csc.yaml:$role_dir/stack-dhs.yaml:$role_dir/stack-dh.yaml"
     if [[ -f "$role_dir/stack-dh2.yaml" ]]; then
       role_manifests+=":$role_dir/stack-dh2.yaml"
@@ -1049,7 +1197,6 @@ stage_topology() {
     if [[ -f "$role_dir/stack-fabric.yaml" ]]; then
       role_manifests+=":$role_dir/stack-fabric.yaml"
     fi
-    local bmc_image
     bmc_image=$(<"$STATE/bmc-image-reference")
     as_operator env \
       VM_BIN="$ROOT/bin/vm" \
@@ -1073,7 +1220,8 @@ stage_topology() {
   fi
   as_operator env DSX_VMCTL_STATE_DIR="$STATE" bash "$ASSETS/configure-dsx-site-network.sh"
   # site_ntp_server: the host now has its gateway addresses; serve its clock on them before the site's BMCs are
-  # brought up.
+  # brought up. A site with stock DPU BMC firmware has the setting on (client.go): that firmware comes up at its
+  # build date and needs a time source once NICo names it.
   [[ $SITE_NTP_SERVER != true ]] || bash "$ASSETS/configure-dsx-site-ntp.sh" install ||
     fail "the site NTP server did not start"
   # DANTE's BMC first boot does not start vm-nico-bmc on the site's single-NIC BMCs; start it and wait for the cert.
@@ -1084,6 +1232,15 @@ stage_topology() {
   as_operator bash "$ASSETS/configure-dsx-site-egress.sh"
   as_operator bash "$ASSETS/configure-dsx-fabric-router.sh"
   as_operator bash "$ASSETS/configure-dsx-dpu-bmc-proxy.sh"
+  # The DPUs behind stock DPU BMC firmware are installed by that firmware; a timer trusts their new host keys.
+  as_operator bash "$ASSETS/configure-dsx-dpu-host-key-follow.sh"
+  # The units on stock DPU BMC firmware are outside the proxy's power follower. With no such unit the call removes a
+  # follower that an earlier deploy left, and touches nothing on a host that has none.
+  # shellcheck disable=SC2086 # the unit names are separate arguments
+  as_operator bash "$ASSETS/configure-dsx-dpu-power-follow.sh" "$STOCK_DPU_BMC_POWER_FOLLOW" $STOCK_DPU_BMC_UNITS
+  # WORKAROUND for the VM daemon (configure-dsx-pending-boot-replay.sh): carry out BMC power-ons it accepted but
+  # has not executed. Installs nothing with a vmctl that does so itself.
+  as_operator bash "$ASSETS/configure-dsx-pending-boot-replay.sh" install
   as_operator bash "$ASSETS/configure-dsx-dpf-dpu-ovs.sh"
   as_operator bash "$ASSETS/exercise-dsx-pxe-fixture.sh"
   as_operator bash "$ASSETS/configure-dsx-endpoint-bootstrap.sh"
@@ -1505,6 +1662,22 @@ stop_site_qemus() {
 # the markers and the state, so that the teardown can be repeated.
 stage_destroy() {
   local manifest unit failed=0 purge=${DSX_SITE_PURGE:-false}
+  local unit_dir=${DSX_SITE_SYSTEMD_DIR:-/etc/systemd/system} reload=false
+  # The followers of the units on stock DPU BMC firmware and the pending boot replay run the operator's vm for this
+  # simulator's machines, on a timer or all the time. Stop and remove them before the stacks go down; a timer goes
+  # before its service. A host that never had one has no unit file and is not touched.
+  for unit in dsx-dpu-power-follow.service dsx-site-dpu-host-key.timer dsx-site-dpu-host-key.service \
+    dsx-site-pending-boot-replay.timer dsx-site-pending-boot-replay.service; do
+    [[ -e $unit_dir/$unit ]] || continue
+    systemctl disable --now "$unit" >/dev/null 2>&1 || log "could not disable $unit"
+    if systemctl is-active --quiet "$unit" || ! rm -f -- "$unit_dir/$unit"; then
+      log "ERROR: $unit was not removed; run destroy again once it can be stopped"
+      failed=1
+      continue
+    fi
+    reload=true
+  done
+  [[ $reload != true ]] || systemctl daemon-reload || log "could not reload the systemd units"
   for unit in dsx-site-ds9.service dsx-site-rack.service; do
     # A unit that this simulator never installed on the host has nothing to stop.
     [[ $(systemctl show --property LoadState --value "$unit") == not-found ]] && continue
@@ -1569,7 +1742,7 @@ readonly ALL_STAGES=(baremetal_host host_prerequisites credentials source tools_
 # the previous VM source must be stopped first (destroy).
 select_vm_source() {
   local selected="vmctl=$VMCTL_REVISION vmctl-library=$VMCTL_LIBRARY_REVISION"
-  local previous="vmctl=$VMCTL_PIN vmctl-library=$VMCTL_LIBRARY_PIN"
+  local previous="vmctl=$PINNED_VMCTL vmctl-library=$PINNED_VMCTL_LIBRARY"
   [[ -f $MARKERS/vm-source ]] && previous=$(<"$MARKERS/vm-source")
   if [[ $previous != "$selected" ]]; then
     [[ -z $(operator_qemu_pids site) ]] ||
@@ -1594,6 +1767,28 @@ select_csc_host_os() {
     printf '%s\n' "$CSC_HOST_OS" >"$MARKERS/csc-host-os"
   else
     rm -f -- "$MARKERS/csc-host-os"
+  fi
+}
+
+# stock_dpu_bmc selects the units whose DPU BMC runs stock firmware and what their flash is built from, which the
+# topology marker does not record. A run with other stock DPU BMC settings than the previous run (none, when there is
+# no record) removes that marker and the bring-up completion, so the stages run again; the guests must be stopped
+# first (destroy). Only a site with a stock unit writes a record. The VM source that a stock unit selects is
+# select_vm_source's to record.
+select_stock_dpu_bmc() {
+  local previous=none selected=none
+  [[ -z $STOCK_DPU_BMC_UNITS ]] ||
+    selected="units=${STOCK_DPU_BMC_UNITS// /,} large_writes=$STOCK_DPU_BMC_LARGE_WRITES firmware_sha256=$STOCK_DPU_BMC_FIRMWARE_SHA256 uefi_version=$STOCK_DPU_BMC_UEFI_VERSION bsp_version=$STOCK_DPU_BMC_BSP_VERSION"
+  [[ -f $MARKERS/stock-dpu-bmc ]] && previous=$(<"$MARKERS/stock-dpu-bmc")
+  if [[ $previous != "$selected" ]]; then
+    [[ -z $(operator_qemu_pids site) ]] ||
+      fail "the simulator's DPU BMCs run with other stock_dpu_bmc settings ($previous); run destroy-dsx-site before this deploy"
+    rm -f -- "$MARKERS"/topology-* "$MARKERS/bringup-complete"
+  fi
+  if [[ $selected != none ]]; then
+    printf '%s\n' "$selected" >"$MARKERS/stock-dpu-bmc"
+  else
+    rm -f -- "$MARKERS/stock-dpu-bmc"
   fi
 }
 
@@ -1636,6 +1831,7 @@ main() {
     if [[ $stage != health && $stage != destroy ]]; then
       select_vm_source
       select_csc_host_os
+      select_stock_dpu_bmc
     fi
     log "stage $stage: start"
     "stage_$stage"

@@ -461,13 +461,13 @@ async fn dpu_firmware_and_media_follow_the_machine_role() {
             ("Bluefield_FW_ERoT", "test-cec"),
             ("DPU_NIC", "test-nic"),
         ] {
-            let inventory = bmc
+            let version = bmc
                 .bmc
                 .state
                 .update_service_state
-                .find_firmware_inventory(id)
+                .firmware_version(id)
                 .unwrap();
-            assert_eq!(inventory["Version"], expected, "{role} {id}");
+            assert_eq!(version, expected, "{role} {id}");
         }
         let (status, media) = bmc
             .request(
@@ -526,4 +526,461 @@ async fn state_file_loads_a_legacy_account_snapshot() {
     let _directory = bmc.stop().await;
     let saved = serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["accounts"], legacy["accounts"], "{saved}");
+}
+
+const HPE_PROFILE: [&str; 2] = ["--hardware-profile", "hpe_proliant_dl380a_gen11"];
+const HPE_AUX_CYCLE: &str = "Actions/Oem/Hpe/HpeComputerSystemExt.SystemReset";
+
+/// Forces the host off, as iLO's clients do before an `AuxCycle`, and returns
+/// the system's path.
+async fn force_off(bmc: &Fixture) -> String {
+    let system = bmc.system().await;
+    std::fs::write(bmc.directory.path().join("power"), "shut off\n").unwrap();
+    let (status, _) = bmc
+        .request(
+            "POST",
+            &format!("{system}/Actions/ComputerSystem.Reset"),
+            json!({"ResetType": "ForceOff"}),
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    for _ in 0..500 {
+        let (_, body) = bmc.request("GET", &system, json!({})).await;
+        if body["PowerState"] == "Off" {
+            return system;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the host did not power off");
+}
+
+async fn aux_cycle(bmc: &Fixture, system: &str) -> StatusCode {
+    bmc.request(
+        "POST",
+        &format!("{system}/{HPE_AUX_CYCLE}"),
+        json!({"ResetType": "AuxCycle"}),
+    )
+    .await
+    .0
+}
+
+/// Without a settle time an HPE host BMC rejects iLO's AC power cycle: the
+/// shim reaches only the host, and powering it off alone is not that cycle.
+#[tokio::test]
+async fn hpe_aux_cycle_is_rejected_without_a_settle_time() {
+    let bmc = Fixture::start(&HPE_PROFILE).await;
+    let system = force_off(&bmc).await;
+    assert_eq!(aux_cycle(&bmc, &system).await, StatusCode::BAD_REQUEST);
+    bmc.stop().await;
+}
+
+/// iLO refuses an AC power cycle while the system is on. The BMC then sends
+/// the host no power command and answers at once, not after the settle time.
+#[tokio::test]
+async fn hpe_aux_cycle_is_refused_while_the_host_is_on() {
+    let options = [HPE_PROFILE[0], HPE_PROFILE[1], "--tray-power-settle-seconds", "5"];
+    let bmc = Fixture::start(&options).await;
+    let system = bmc.system().await;
+    let (_, body) = bmc.request("GET", &system, json!({})).await;
+    assert_eq!(body["PowerState"], "On");
+    let before = bmc.log().len();
+    let started = std::time::Instant::now();
+    assert_eq!(aux_cycle(&bmc, &system).await, StatusCode::BAD_REQUEST);
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    let commands = bmc.log()[before..].to_vec();
+    assert!(
+        !commands
+            .iter()
+            .any(|command| ["destroy", "shutdown", "reset", "reboot", "start"]
+                .contains(&command.as_str())),
+        "a refused cycle must not change the host's power: {commands:?}"
+    );
+    let (_, body) = bmc.request("GET", &system, json!({})).await;
+    assert_eq!(body["PowerState"], "On");
+    bmc.stop().await;
+}
+
+/// Sets the stand-in host's power state, as the shim's target would report it
+/// after a power command, and waits for the BMC to serve it.
+async fn host_power_becomes(bmc: &Fixture, system: &str, domain_state: &str, power_state: &str) {
+    std::fs::write(
+        bmc.directory.path().join("power"),
+        format!("{domain_state}\n"),
+    )
+    .unwrap();
+    for _ in 0..1000 {
+        let (_, body) = bmc.request("GET", system, json!({})).await;
+        if body["PowerState"] == power_state {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the host's power state did not become {power_state}");
+}
+
+/// The messages in the HPE BMC's integrated event log.
+async fn event_log_messages(bmc: &Fixture) -> Vec<String> {
+    let (_, managers) = bmc.request("GET", "/redfish/v1/Managers", json!({})).await;
+    let manager = managers["Members"][0]["@odata.id"].as_str().unwrap();
+    let (status, entries) = bmc
+        .request(
+            "GET",
+            &format!("{manager}/LogServices/IEL/Entries"),
+            json!({}),
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    entries["Members"]
+        .as_array()
+        .expect("the event log lists its entries")
+        .iter()
+        .map(|entry| entry["Message"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn count(commands: &[String], command: &str) -> usize {
+    commands.iter().filter(|ran| *ran == command).count()
+}
+
+/// With a settle time, an accepted AC power cycle keeps the host off that
+/// long, then powers it on the way a Redfish `On` does, and answers: one start,
+/// recorded in the event log as a server whose power came back. A forced
+/// restart after it is an ordinary restart of a running host. Forced off and
+/// cycled again, the host gets the same.
+#[tokio::test]
+async fn hpe_aux_cycle_keeps_the_host_off_for_the_settle_time_then_powers_it_on() {
+    let options = [HPE_PROFILE[0], HPE_PROFILE[1], "--tray-power-settle-seconds", "1"];
+    let bmc = Fixture::start(&options).await;
+    for attempt in 1..=2 {
+        let system = force_off(&bmc).await;
+        let before = bmc.log().len();
+        let restored = count(&event_log_messages(&bmc).await, "Server power restored.");
+        let started = std::time::Instant::now();
+        assert_eq!(aux_cycle(&bmc, &system).await, StatusCode::OK, "attempt {attempt}");
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "attempt {attempt} answered after {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            bmc.wait_for_command(before, &["start", "reset", "reboot"]).await,
+            "start",
+            "attempt {attempt}"
+        );
+        host_power_becomes(&bmc, &system, "running", "On").await;
+        for _ in 0..500 {
+            if count(&event_log_messages(&bmc).await, "Server power restored.") > restored {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            count(&event_log_messages(&bmc).await, "Server power restored."),
+            restored + 1,
+            "attempt {attempt}: the event log records the power-on"
+        );
+        let (status, _) = bmc
+            .request(
+                "POST",
+                &format!("{system}/Actions/ComputerSystem.Reset"),
+                json!({"ResetType": "ForceRestart"}),
+            )
+            .await;
+        assert!(status.is_success(), "attempt {attempt}: {status}");
+        bmc.wait_for_command(before, &["reset"]).await;
+        let commands = bmc.log()[before..].to_vec();
+        assert_eq!(count(&commands, "start"), 1, "attempt {attempt}: {commands:?}");
+    }
+    bmc.stop().await;
+}
+
+/// A client that gave up on its request and sent it again, through Redfish and
+/// the backend as it does on a site. The backend serves one cycle at a time,
+/// so the repeated request reaches the tray only when the first cycle is over.
+/// It must not start a second settle time: both requests succeed, the second
+/// right after the first, and the host is started once, when the first settle
+/// time ends, not a settle time later.
+#[tokio::test]
+async fn hpe_aux_cycle_repeated_while_it_runs_is_one_cycle_and_one_start() {
+    const SETTLE: Duration = Duration::from_secs(2);
+    let options = [HPE_PROFILE[0], HPE_PROFILE[1], "--tray-power-settle-seconds", "2"];
+    let bmc = Fixture::start(&options).await;
+    let system = force_off(&bmc).await;
+    let before = bmc.log().len();
+    let started = std::time::Instant::now();
+    let first = async {
+        let status = aux_cycle(&bmc, &system).await;
+        (status, started.elapsed())
+    };
+    let repeated = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let status = aux_cycle(&bmc, &system).await;
+        (status, started.elapsed())
+    };
+    // When the shim is first told to start the host.
+    let start = async {
+        loop {
+            if count(&bmc.log()[before.min(bmc.log().len())..], "start") > 0 {
+                return started.elapsed();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let ((first, first_at), (repeated, repeated_at), start_at) =
+        tokio::join!(first, repeated, start);
+    assert_eq!(first, StatusCode::OK);
+    assert_eq!(repeated, StatusCode::OK);
+    assert!(first_at >= SETTLE, "the first request was answered after {first_at:?}");
+    assert!(
+        repeated_at >= first_at && repeated_at < SETTLE + Duration::from_millis(1500),
+        "the repeated request was answered after {repeated_at:?}, the first after {first_at:?}: \
+         it must not wait a second settle time"
+    );
+    assert!(
+        start_at >= SETTLE && start_at < SETTLE + Duration::from_millis(1500),
+        "the host was started after {start_at:?}: once the first settle time is over, \
+         not behind a second one"
+    );
+    // Nothing more is started afterwards.
+    tokio::time::sleep(SETTLE + Duration::from_millis(500)).await;
+    let commands = bmc.log()[before..].to_vec();
+    assert_eq!(count(&commands, "start"), 1, "{commands:?}");
+    assert_eq!(count(&commands, "destroy"), 0, "{commands:?}");
+    bmc.stop().await;
+}
+
+/// A request that reaches the BMC after a cycle's power-on was sent is a new
+/// cycle, even right after it and with the host still reported off: it keeps
+/// the host off for a settle time of its own and powers it on again.
+#[tokio::test]
+async fn hpe_aux_cycle_sent_after_a_cycle_ended_is_a_new_cycle() {
+    let options = [HPE_PROFILE[0], HPE_PROFILE[1], "--tray-power-settle-seconds", "1"];
+    let bmc = Fixture::start(&options).await;
+    let system = force_off(&bmc).await;
+    let before = bmc.log().len();
+    assert_eq!(aux_cycle(&bmc, &system).await, StatusCode::OK);
+    assert_eq!(bmc.wait_for_command(before, &["start"]).await, "start");
+    // The stand-in host still reports off, so the next cycle is accepted.
+    let again = std::time::Instant::now();
+    assert_eq!(aux_cycle(&bmc, &system).await, StatusCode::OK);
+    assert!(again.elapsed() >= Duration::from_secs(1), "{:?}", again.elapsed());
+    for _ in 0..500 {
+        if count(&bmc.log()[before..], "start") == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let commands = bmc.log()[before..].to_vec();
+    assert_eq!(count(&commands, "start"), 2, "{commands:?}");
+    bmc.stop().await;
+}
+
+/// A client's own power-on that arrives during the settle time is accepted
+/// and waits for the cycle: the host is not started before the settle time
+/// ends, and both requests succeed.
+#[tokio::test]
+async fn hpe_aux_cycle_holds_a_client_power_on_until_the_settle_time_ends() {
+    let options = [HPE_PROFILE[0], HPE_PROFILE[1], "--tray-power-settle-seconds", "2"];
+    let bmc = Fixture::start(&options).await;
+    let system = force_off(&bmc).await;
+    let before = bmc.log().len();
+    let reset = format!("{system}/Actions/ComputerSystem.Reset");
+    let client_power_on = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (status, _) = bmc.request("POST", &reset, json!({"ResetType": "On"})).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let early = bmc.log()[before..].to_vec();
+        (status, early)
+    };
+    let (cycle, (power_on, early)) = tokio::join!(aux_cycle(&bmc, &system), client_power_on);
+    assert_eq!(cycle, StatusCode::OK);
+    assert!(power_on.is_success(), "{power_on}");
+    assert_eq!(
+        count(&early, "start"),
+        0,
+        "the host must stay off for the settle time: {early:?}"
+    );
+    assert_eq!(bmc.wait_for_command(before, &["start"]).await, "start");
+    host_power_becomes(&bmc, &system, "running", "On").await;
+    bmc.stop().await;
+}
+
+/// If the host does not start after the settle time, the cycle is still
+/// answered, the host stays off, and the BMC goes on serving: the client's
+/// own power-on works once the host can start.
+#[tokio::test]
+async fn hpe_aux_cycle_survives_a_host_that_does_not_start() {
+    let options = [HPE_PROFILE[0], HPE_PROFILE[1], "--tray-power-settle-seconds", "1"];
+    let bmc = Fixture::start(&options).await;
+    let system = force_off(&bmc).await;
+    let failing = bmc.directory.path().join("start-fails");
+    std::fs::write(&failing, "").unwrap();
+    let before = bmc.log().len();
+    assert_eq!(aux_cycle(&bmc, &system).await, StatusCode::OK);
+    assert_eq!(bmc.wait_for_command(before, &["start"]).await, "start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_, body) = bmc.request("GET", &system, json!({})).await;
+    assert_eq!(body["PowerState"], "Off");
+    std::fs::remove_file(&failing).unwrap();
+    let after_failure = bmc.log().len();
+    let (status, _) = bmc
+        .request(
+            "POST",
+            &format!("{system}/Actions/ComputerSystem.Reset"),
+            json!({"ResetType": "On"}),
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(bmc.wait_for_command(after_failure, &["start"]).await, "start");
+    bmc.stop().await;
+}
+
+#[test]
+fn a_tray_power_settle_time_is_for_host_bmcs_and_stays_below_a_client_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let parse = |options: &[&str]| args(options, directory.path()).validate();
+    assert!(parse(&["--tray-power-settle-seconds", "30"]).is_ok());
+    assert!(parse(&["--tray-power-settle-seconds", "40"]).is_ok());
+    assert!(parse(&["--tray-power-settle-seconds", "0"]).is_err());
+    // The backend gives the settle time and the power-on after it 45 seconds
+    // together: a longer settle time would leave no time to request it.
+    assert!(parse(&["--tray-power-settle-seconds", "41"]).is_err());
+    assert!(parse(&["--tray-power-settle-seconds", "45"]).is_err());
+    assert!(
+        parse(&["--machine-role", "dpu", "--tray-power-settle-seconds", "30"]).is_err(),
+        "a DPU BMC has no tray to cycle"
+    );
+}
+
+/// iLO's factory reset action has the effect of the standard one on a VM BMC:
+/// the rotated account is back at its factory password, and the saved state's
+/// factory reset count rises by one. A BMC guest can read that count from the
+/// state file to tell a factory reset from an ordinary restart.
+#[tokio::test]
+async fn hpe_factory_reset_restores_the_account_and_raises_the_saved_reset_count() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.json");
+    let rotated = json!({"version":1,"accounts":[{"id":"2","username":"previously-renamed","password":"test-only-rotated","factory_default_password":"factory_password","role_id":"Administrator"}]});
+    std::fs::write(&path, rotated.to_string()).unwrap();
+    let options = [
+        HPE_PROFILE[0],
+        HPE_PROFILE[1],
+        "--state-file",
+        path.to_str().unwrap(),
+    ];
+    let bmc = Fixture::start_in(directory, &options).await;
+    let before = serde_json::to_value(bmc.bmc.state.persisted()).unwrap();
+    assert_eq!(before["accounts"][0]["password"], "test-only-rotated");
+    let count = before["factory_reset_generation"].as_u64().unwrap();
+    let (_, managers) = bmc.request("GET", "/redfish/v1/Managers", json!({})).await;
+    let manager = managers["Members"][0]["@odata.id"].as_str().unwrap();
+    let (_, advertised) = bmc.request("GET", manager, json!({})).await;
+    let target = advertised["Oem"]["Hpe"]["Actions"]["#HpeiLO.ResetToFactoryDefaults"]["target"]
+        .as_str()
+        .expect("the HPE manager advertises its factory reset action")
+        .to_owned();
+    assert_eq!(
+        target,
+        format!("{manager}/Actions/Oem/Hpe/HpeiLO.ResetToFactoryDefaults")
+    );
+    // The body libredfish sends.
+    let (status, _) = bmc
+        .request(
+            "POST",
+            &target,
+            json!({"Action": "HpeiLO.ResetToFactoryDefaults", "ResetType": "Default"}),
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+    let after = serde_json::to_value(bmc.bmc.state.persisted()).unwrap();
+    assert_eq!(after["factory_reset_generation"], count + 1, "{after}");
+    let account = &after["accounts"][0];
+    assert_eq!(
+        account["password"], account["factory_default_password"],
+        "the account is back at its factory password: {after}"
+    );
+    assert_ne!(account["password"], "test-only-rotated");
+    let _directory = bmc.stop().await;
+    let saved = serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["factory_reset_generation"],
+        count + 1,
+        "the reset count must reach the state file: {saved}"
+    );
+}
+
+/// `--chassis-serial` is the serial an HPE host BMC's Redfish system and chassis
+/// report, such as its VM's SMBIOS serial. Without it the serial stays derived
+/// from the BMC's MAC address, and the host's DPUs keep theirs either way.
+#[tokio::test]
+async fn chassis_serial_replaces_the_mac_derived_serial() {
+    const SERIAL: &str = "DSX-CSC-0001";
+    let host = [
+        "--hardware-profile",
+        "hpe_proliant_dl380a_gen11",
+        "--dpu-count",
+        "1",
+    ];
+    let configured = [&host[..], &["--chassis-serial", SERIAL]].concat();
+    let directory = tempfile::tempdir().unwrap();
+    let host_info = |options: &[&str]| match args(options, directory.path()).machine_info().unwrap()
+    {
+        MachineInfo::Host(host) => host,
+        MachineInfo::Dpu(_) => panic!("{options:?}: not a host"),
+    };
+    let default = host_info(&host);
+    assert_eq!(
+        default.serial,
+        default.bmc_mac_address.to_string().replace(':', "")
+    );
+    let overridden = host_info(&configured);
+    assert_eq!(overridden.serial, SERIAL);
+    assert_eq!(overridden.bmc_mac_address, default.bmc_mac_address);
+    assert_eq!(overridden.dpus.len(), 1);
+    assert_eq!(overridden.dpus[0].serial, default.dpus[0].serial);
+
+    let bmc = Fixture::start(&configured).await;
+    for path in ["/redfish/v1/Systems/1", "/redfish/v1/Chassis/1"] {
+        let (status, body) = bmc.request("GET", path, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body["SerialNumber"], SERIAL, "{path}");
+    }
+    bmc.stop().await;
+
+    // A DPU BMC, and host profiles whose system or chassis reports another
+    // serial, refuse it before the BMC starts.
+    for options in [
+        &[
+            "--machine-role",
+            "dpu",
+            "--hardware-profile",
+            "hpe_proliant_dl380a_gen11",
+        ][..],
+        &["--hardware-profile", "generic_ami"][..],
+        &["--hardware-profile", "nvidia_switch_n5700_ld"][..],
+    ] {
+        assert!(
+            args(options, directory.path()).machine_info().is_ok(),
+            "{options:?}"
+        );
+        let options = [options, &["--chassis-serial", SERIAL]].concat();
+        assert!(
+            args(&options, directory.path()).machine_info().is_err(),
+            "{options:?}"
+        );
+    }
+
+    for invalid in ["", "DSX CSC", "DSX;CSC", "DSX/CSC"] {
+        assert!(
+            Args::try_parse_from([
+                "vm-bmc-mock",
+                "--chassis-serial",
+                invalid,
+                "--libvirt-domain",
+                "power-target",
+            ])
+            .is_err(),
+            "{invalid:?}"
+        );
+    }
 }

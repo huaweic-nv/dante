@@ -565,6 +565,9 @@ with an instruction to run the explicit build task.
 The modeled resolver publishes API, PXE and NTP service names on the lab
 networks. `carbide-ntp.forge` and `nico-ntp.forge` resolve to the published NICo
 NTP service VIPs so DPU agents can advertise time servers through DHCP.
+Preparation also sets the site's `ntp_servers` in Core values to the NTP
+addresses that DHCP advertises. NICo configures those servers on each BMC
+before it compares the BMC clock with its own.
 
 The native flavor is `nico-local-doca-on-v1`, with stock HBN 3.4.0 and vendor
 CNI. The ToR uses a `10.125.0.0/30` provisioning transit to the MicroK8s host.
@@ -653,7 +656,7 @@ separate local artifact directory; older patched CNI caches are not reused.
 | `source_path` | string | — | Prepared NICo lab checkout; defaults to configure-nico or prepare-nico-lab-config results |
 | `bmc.source_path` | string | — | Optional absolute remote simulator source directory; isolated copy, or exact local commit when revision is set. Excludes repository. |
 | `bmc.repository` | string | Shared infra-controller repository | Optional simulator source repository; requires a full revision. |
-| `bmc.revision` | string | `25655bd505236315190b5019dae3f826048e2042` without source_path | Full lowercase 40-character source commit for the shared BMC builder; independent of NICo control-plane source. |
+| `bmc.revision` | string | `018bb3322d3c9cb58622e1cf01f0515e149f506e` without source_path | Full lowercase 40-character source commit for the shared BMC builder; independent of NICo control-plane source. |
 | `kubeconfig_path` | string | — | Existing single-node MicroK8s kubeconfig on the VM host |
 | `kubectl_path` | string | `/snap/microk8s/current/kubectl` | Remote kubectl executable |
 | `dpf` | object | — | Modeled-DPU configuration; enabled by default |
@@ -661,6 +664,7 @@ separate local artifact directory; older patched CNI caches are not reused.
 | `dpf.registry` | string | — | Existing plain-HTTP registry/repository prefix; defaults to the DPF image build result |
 | `dpf.image_tag` | string | — | Published NICo and DPF image tag; defaults to the DPF image build result |
 | `dpf.bridge_policy` | string | `reject` | Use `adopt-empty` only to claim existing unowned lab bridges with MTU 1500, no ports, and no global addresses; active or owned bridges are rejected. |
+| `dpf.dpu_bmc` | mapping | omitted | Selects the [stock BlueField-3 DPU BMC](#stock-bluefield-3-dpu-bmc). `deploy-nico` passes this selection to its `build-nico-vm-images` stage, so set it here, under `prepare-nico-dpf`. It requires `dpf_lifecycle.enabled`. `deploy-nico` rejects a `build-nico-vm-images.dpu_bmc` that differs from it, and a selection made while the DPF stages are off. Supply matching settings for standalone image builds. |
 | `dpf.dpu_memory_mib` | integer | `12288` | Memory per stock-BFB DPU in MiB; must be positive and match `build-nico-vm-images.dpu_memory_mib`. |
 | `dpf.service_image_tag` | string | `dpf.image_tag` | DPF service container tag, independently of the NICo/PXE base image revision; use `v1` for internal services. |
 | `dpf.chart_version` | string | — | Published DPF chart SemVer version; defaults to the DPF image build result. Must equal `build-nico-vm-images.chart_version`, which the VM artifacts record. |
@@ -973,6 +977,7 @@ use in its place.
 | `working_directory` | string | — | Absolute remote directory that owns the vm executable, embedded stack assets, build outputs, and runtime state |
 | `local_vm_binary_path` | string | — | Optional controller-local vm executable overriding the DANTE-container-bundled binary; configure only one override source |
 | `remote_vm_binary_path` | string | — | Optional existing remote vm executable overriding the DANTE-container-bundled binary; configure only one override source |
+| `vm_source_revision` | string | — | Full 40-character commit SHA from `https://github.com/dsx-ai-factory/vmctl.git`. In install mode DANTE fetches and verifies this commit, builds `./cmd/vm` on the target, and installs the result at `working_directory/bin/vm` for the client and user daemon. Select only one binary or source override. The host needs Git, Go and access to the public source and Go dependencies. |
 | `remote_vm_source_path` | string | — | Optional remote vm source checkout overriding the DANTE-container-bundled binary; configure only one override source |
 | `vm_binary_sha256` | string | — | Optional expected SHA-256 digest verified after staging or building the workspace-local vm executable |
 | `runtime_user_id` | integer | `0` | Non-root UID granted KVM and vhost-vsock access; zero selects the SSH user UID |
@@ -1089,7 +1094,9 @@ responses. Allocation, instance, and VPC detail reads run when resources exist;
 otherwise they are explicitly recorded as skipped. Validation creates no tenant
 workloads. Empty collection evidence does not certify resource detail coverage.
 
-For DPF labs, the upstream hardware-health probe checks `/livez`. When the lab
+For DPF labs, preparation expects exactly one hardware-health HTTP probe in the
+NICo source's `helm-prereqs/health-check.sh`. A probe of the service root is
+changed to `/livez`; a probe of `/livez` or `/metrics` is left as is. When the lab
 explicitly uses a plaintext RMS URL, the upstream validator calls the read-only
 RMS `GetVersion` RPC from the NICo API pod and requires gRPC status 0. TLS
 deployments retain the RMS certificate check. The RMS database credential
@@ -1251,3 +1258,63 @@ the resulting per-MAC root credential. Onboarding does not pre-populate that
 per-MAC store with factory passwords: Core treats a populated entry as an
 already-ingested BMC. Authentication and persistent self-signed certificates
 remain enabled throughout discovery.
+
+### Stock BlueField-3 DPU BMC
+
+To use the vendor DPU BMC in the DPF VM stack, set the following fields under
+`prepare-nico-dpf.dpf`. A standalone `build-nico-vm-images` accepts the same
+`dpu_bmc` mapping. Omit the mapping to use the existing BMC simulator.
+
+The selection takes effect only in the DPF lifecycle: `deploy-nico` needs
+`dpf_lifecycle.enabled: true`, and `vm_lifecycle: true` to build and start the
+VMs. It stops at configuration time when `dpu_bmc` is set while the DPF stages
+are off, or when `build-nico-vm-images.dpu_bmc` inside `deploy-nico` differs
+from `prepare-nico-dpf.dpf.dpu_bmc`, because either would start the BMC
+simulator instead. A mapping with neither `firmware` nor `rshim_image` selects
+the simulator. Stock BMC options require both fields.
+
+```yaml
+dpu_bmc:
+  firmware: /srv/firmware/bf3-bmc-fw.fwpkg
+  rshim_image: "<USB-capable RShim device repository>@sha256:<digest>"
+  vmctl_library_revision: "26b623dda122ff8298502df5f36c9d456ddc2333"
+  large_writes: false
+  enable_proxy: false
+```
+
+Supply BF-26.04-8 as the vendor firmware package or its 64 MiB boot flash
+image on the build host. To extract the package from the NVIDIA Debian archive,
+use `dpkg-deb -x bf3-bmc-fw-signed_4.15.0_all.deb firmware` and select
+`firmware/lib/firmware/mellanox/bmc/bf3-bmc-fw.fwpkg`.
+[NVIDIA DOCA 3.4.0 package](https://linux.mellanox.com/public/repo/doca/3.4.0/ubuntu24.04/dpu-arm64/bf3-bmc-fw-signed_4.15.0_all.deb)
+
+The build checks SHA-256, restores erased flash padding, and uses mkfs.jffs2 (mtd-utils),
+qemu-img, and Packer to prepare a separate 128 MiB writable flash disk for
+each BMC. The writable flash seeds the U-Boot management MAC and enables the
+vendor RShim service on first boot. Install `mtd-utils` on the stock firmware build host.
+The bundled vmctl lacks the required board and I²C target support. Select a
+`vm_source_revision` or supply a vmctl binary that supports the
+`bluefield3-bmc` board, custom I²C targets and USB RShim attachment.
+For source builds, install the Go version declared in the selected commit's
+`go.mod`, or use Go 1.21+ with automatic toolchain downloads enabled.
+The stock firmware VM omits the simulator's `power_target` link, so a BMC
+power request has no simulator-backed path to switch the paired DPU VM on or off. Each DPU receives its own BMC,
+writable disk and paired USB RShim endpoint on its existing management network.
+Omit `dpu_bmc.vmctl_library_revision` to use the SHA-256-verified archive for
+the commit shown above. To use another revision, supply its full 40-character
+lowercase commit SHA. The build fetches that commit with Git and uses its
+`devices/bluefield-fru` directory.
+The BMC's `DPU_SYS_IMAGE` firmware inventory entry carries a system image GUID formed from the DPU's PF0 MAC, as on
+a BlueField-3 (`0300` after the first six hexadecimal digits). NICo reads the PF0 MAC back from it to pair the DPU with
+its host.
+Stock firmware starts at its build date and has no clock source of its own in
+the lab. It takes its time from the site's `ntp_servers`, which preparation sets
+to the NICo NTP service addresses; they must be reachable from the OOB network.
+
+With stock firmware, DPF pods connect directly to the DPU BMC Redfish endpoint by default. Set `dpu_bmc.enable_proxy: true` to route those requests through the host compatibility proxy. Deployments that omit `dpu_bmc` keep the proxy enabled for the simulated BMC. The registry proxies run in both modes. Without the proxy, activation starts no host compatibility service, and `deploy-nico-vms` neither requires nor updates one; it removes the topology setting that an earlier deployment of the same working directory with the proxy left for that service.
+
+The stock daemon uses an 8 KiB boot FIFO. Setting `large_writes: true` also
+requires squashfs-tools on the build host and a RShim device package supporting
+`usb_boot_fifo_kib`. It installs the patched daemon in the writable overlay and
+sets that device parameter to 128 KiB. The overlay also batches Redfish HTTP
+and HTTPS BFB downloads into 128 KiB writes to the RShim boot device.

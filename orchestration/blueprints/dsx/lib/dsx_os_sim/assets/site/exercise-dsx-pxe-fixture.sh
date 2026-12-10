@@ -9,6 +9,10 @@ readonly vm=${VMCTL_BIN:-${DSX_SITE_OPERATOR_HOME:-$HOME}/vm}
 guest=dh-dpu parent_mac=02:00:00:03:00:03
 if [[ $("$vm" inspect dh-dpu | python3 -c 'import json,sys; print(json.load(sys.stdin)["image"])') == nico-local/blank-dpu ]]; then
   guest=dh-dpu-bmc parent_mac=02:00:00:03:00:01
+  # A stock DPU BMC (stock_dpu_bmc.units) takes no vm shell: use the host BMC's port on the same OOB network.
+  if [[ " ${DSX_SITE_STOCK_DPU_BMC_UNITS:-} " == *" dh "* ]]; then
+    guest=dh-host-bmc parent_mac=02:00:00:03:00:04
+  fi
 fi
 readonly guest parent_mac
 if ! "$vm" shell "$guest" -- sh -c 'command -v busybox' >/dev/null; then

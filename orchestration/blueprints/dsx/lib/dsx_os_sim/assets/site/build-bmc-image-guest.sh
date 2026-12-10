@@ -65,6 +65,15 @@ install -m 0755 /tmp/vm-bmc-virsh /usr/local/libexec/vm-bmc-virsh
 install -m 0755 /tmp/first-boot.sh /usr/local/libexec/vm-first-boot
 install -m 0755 /tmp/run-bmc.sh /usr/local/libexec/vm-nico-run-bmc
 install -m 0644 /tmp/vm-nico-bmc.service /etc/systemd/system/vm-nico-bmc.service
+# vmctl-library's factory reset network service (DANTE's nico-local/bmc/reset-network.sh), unchanged. It reads its
+# switch from the guest environment over these defaults, which the library's own BMC image also has;
+# vm-nico-bmc.service brings it up and runs its baseline step first (the drop-in). Off unless a BMC's environment
+# sets BMC_FACTORY_RESET_NETWORK=true.
+install -m 0755 /tmp/reset-network.sh /usr/local/libexec/vm-bmc-reset-network
+install -m 0644 /tmp/vm-bmc-reset-network.service /etc/systemd/system/vm-bmc-reset-network.service
+install -D -m 0644 /tmp/vm-nico-bmc-reset-network.conf /etc/systemd/system/vm-nico-bmc.service.d/10-reset-network.conf
+printf 'BMC_FACTORY_RESET_NETWORK=false\n' >/etc/vm/bmc-defaults
+rm -f /tmp/reset-network.sh /tmp/vm-bmc-reset-network.service /tmp/vm-nico-bmc-reset-network.conf
 podman load --input /tmp/bmc-image.oci.tar
 rm -f /tmp/bmc-image.oci.tar
 if [ -n "${RSHIM_DEB:-}" ]; then

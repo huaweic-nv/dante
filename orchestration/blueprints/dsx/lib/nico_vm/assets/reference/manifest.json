@@ -1,6 +1,6 @@
 {
   "source": "vmctl examples/nico-local-dpf and runtime dependencies",
-  "snapshot_sha256": "477167011e95e5a1f7600077435787d5ac25c4b7c3732973191a8d421e4dd5a2",
+  "snapshot_sha256": "0cfaae69b890c25fb5d29653515f62b104674a9b7cb82f1b1bf11e2875d93974",
   "files": [
     {
       "path": "devices/mlx5/cmd/mlx5-backend/main.go",
@@ -1545,7 +1545,7 @@
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/Chart.yaml",
       "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/Chart.yaml",
-      "sha256": "e03f398b6c92a02c920f3c6dd2a596d5c59254a138ad21ec90c89a802133360d"
+      "sha256": "d8c6104d13e04e945ccb52333acf90806e2fc1ef51efcb9d35f9f90436fc1d7f"
     },
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/.helmignore",
@@ -1563,19 +1563,24 @@
       "sha256": "da8fee2f6ff6264f413c717fea42fd3280e79bfb1ab845ee34de862b85319043"
     },
     {
+      "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/crds/svc.dpu.nvidia.com_nodeserviceinterfaces.yaml",
+      "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/crds/svc.dpu.nvidia.com_nodeserviceinterfaces.yaml",
+      "sha256": "83a5346c14b19949034b66f79e3d04c5c690fbddb24a78608b1f007294bc9423"
+    },
+    {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/crds/svc.dpu.nvidia.com_servicechains.yaml",
       "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/crds/svc.dpu.nvidia.com_servicechains.yaml",
-      "sha256": "d92ffa559cd204f5617aa433636f737262920bf52d38bdf210d870ffeb61d018"
+      "sha256": "736dad755dbb85788f13deed398bfeb0c0b66d8498f1dc47dc65b6943873a844"
     },
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/crds/svc.dpu.nvidia.com_serviceinterfaces.yaml",
       "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/crds/svc.dpu.nvidia.com_serviceinterfaces.yaml",
-      "sha256": "2c36547b9792f6cb4eb9c9c75ee75310e60713bb24229b582769cba84b9749e2"
+      "sha256": "600ff86035d84c16191fd413a7e020d2a51b61bd08ae1c968fea7aa0cfbda0d3"
     },
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/daemonset.yaml",
       "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/daemonset.yaml",
-      "sha256": "677b43ea06787d0a412f64a1f62d21a6b7d7fcd3d149c3efa0701afeafc3a748"
+      "sha256": "bb14dbaaa5f4dfdc6c69dc3ca0f2540452c7dc17df24d078288a4e001486b364"
     },
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/iprequest-nad.yaml",
@@ -1585,7 +1590,7 @@
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/manager-rbac.yaml",
       "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/manager-rbac.yaml",
-      "sha256": "fd88253a37330d85e7059a13b9ac16de2a2d247ba908a10110af4ed399b2ecfc"
+      "sha256": "049bdef547c972cb9be365a3c7887a85288463fb1d9c79f1b758b06b45cebd27"
     },
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/templates/serviceaccount.yaml",
@@ -1595,7 +1600,7 @@
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/values.yaml",
       "storage": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sfc-controller/values.yaml",
-      "sha256": "ac5a6493d8cc16a74e07253310d1b00d5b26087221947c34865324b96b278b90"
+      "sha256": "7109d36dc38395fe34f50066b0e442eaa0fcaa43be7fabe0860412ad72cb8298"
     },
     {
       "path": "examples/nico-local-dpf/src/dpu-hardware-chart/charts/sriov-device-plugin/.helmignore",
@@ -3305,7 +3310,7 @@
     {
       "path": "stock/examples/rshim/stock-bfb.json",
       "storage": "stock/examples/rshim/stock-bfb.json",
-      "sha256": "d0523a7bf5c7c65e3a4a5fd11104009d51c23fca9b9eed44b8e25cf2bb767299"
+      "sha256": "819a473192f6d6f2fe31d3a0d5ceb8ae3af2a8fbb55b27ef8c0f2a87aa1844d8"
     },
     {
       "path": "stock/examples/rshim/stock-bfb.py",

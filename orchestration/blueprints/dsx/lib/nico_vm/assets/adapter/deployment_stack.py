@@ -20,6 +20,8 @@ def render(stack, devices, registry):
     result = copy.deepcopy(stack)
     available = {item["name"]: item for item in devices if item["stack"] == stack["name"]}
     for name, declaration in result.get("devices", {}).items():
+        if "build" not in declaration and re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", declaration.get("image", "")):
+            continue
         built = available.get(stack["name"] + "/" + name)
         if not built or built.get("phase") != "ready":
             raise ValueError(f"device {name} is not prepared; run build-nico-vm-images first")
@@ -86,6 +88,8 @@ def main():
             image = prepared["devices"][name].get("image", "")
             if not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image):
                 raise ValueError(f"device {name} is not pinned to a prepared package")
+            if "image" in declaration and declaration["image"] != image:
+                raise ValueError(f"prepared device {name} digest changed")
             declaration.pop("build", None)
             declaration["image"] = image
         for machine in expected["vms"].values():

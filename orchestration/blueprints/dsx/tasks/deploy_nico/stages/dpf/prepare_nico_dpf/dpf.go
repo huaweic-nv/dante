@@ -84,11 +84,20 @@ func resolveRequest(conf types.Config, prior *stages.Results) (prepareConfig, er
 		return prepareConfig{}, fmt.Errorf("dpf.bridge_policy must be reject or adopt-empty")
 	}
 	dpf := conf.DPF
+	bmc, err := dpf.DPUBMC.NormalizeFRURevision()
+	if err != nil {
+		return prepareConfig{}, err
+	}
 	req := prepareConfig{BMC: conf.BMC, WorkingDirectory: conf.WorkingDirectory, SourcePath: conf.SourcePath, KubeconfigPath: conf.KubeconfigPath, KubectlPath: conf.KubectlPath,
+		DPUBMC:             bmc,
 		DPUMemoryMiB:       dpf.DPUMemoryMiB,
 		DPUBootDiagnostics: dpf.DPUBootDiagnostics != nil && *dpf.DPUBootDiagnostics,
 		ServiceImageTag:    dpf.ServiceImageTag, Registry: dpf.Registry, ImageTag: dpf.ImageTag, ChartVersion: dpf.ChartVersion, ScoutBinaryPath: dpf.ScoutBinaryPath,
 		PXEArtifactBaseImage: dpf.PXEArtifactBaseImage, HostPXEArtifactImage: dpf.HostPXEArtifactImage, CNIArtifactsDirectory: dpf.CNIArtifactsDirectory, PodCIDR: dpf.PodCIDR}
+	if !req.DPUBMC.Selected() {
+		// An omitted mapping is loaded as an empty one; it selects the simulator.
+		req.DPUBMC = nil
+	}
 	if install := prior.InstallNicoVmPrereqs; install != nil {
 		if req.WorkingDirectory == "" {
 			req.WorkingDirectory = install.WorkingDirectory
@@ -141,6 +150,7 @@ func resolveRequest(conf types.Config, prior *stages.Results) (prepareConfig, er
 }
 
 type prepareConfig struct {
+	DPUBMC                *nico_vm.DPUBMCConfig   `json:"dpu_bmc,omitempty"`
 	DPUBootDiagnostics    bool                    `json:"dpu_boot_diagnostics"`
 	DPUMemoryMiB          int                     `json:"dpu_memory_mib,omitempty"`
 	ServiceChartVersions  map[string]string       `json:"service_chart_versions,omitempty"`

@@ -38,21 +38,37 @@ start_unit() {
       --property=RestartSec=2s "$@"
   fi
 }
-start_unit compatibility /usr/bin/env "NICO_LOCAL_HOST_COUNT=$NICO_LOCAL_HOST_COUNT" "$lab/enable-dpf-compatibility.sh"
-for attempt in {1..60}; do
-  if sudo -n test -s "$runtime/dpf-compatibility/registry.crt" && \
-     sudo -n test -s "$runtime/dpf-compatibility/redfish.crt"; then break; fi
-  sleep 1
-done
+enable_proxy=${DANTE_DPF_ENABLE_PROXY:-true}
+if [[ $enable_proxy == true ]]; then
+  start_unit compatibility /usr/bin/env "NICO_LOCAL_HOST_COUNT=$NICO_LOCAL_HOST_COUNT" "$lab/enable-dpf-compatibility.sh"
+  for attempt in {1..60}; do
+    if sudo -n test -s "$runtime/dpf-compatibility/registry.crt" && \
+       sudo -n test -s "$runtime/dpf-compatibility/redfish.crt"; then break; fi
+    sleep 1
+  done
+else
+  for suffix in compatibility redfish-{1..3}; do
+    unit=$DANTE_DPF_UNIT_PREFIX-$suffix.service
+    if sudo -n systemctl is-active --quiet "$unit"; then
+      sudo -n systemctl stop "$unit"
+    fi
+  done
+  if sudo -n iptables -w -t nat -S "$DANTE_DPF_REDFISH_CHAIN" >/dev/null 2>&1; then
+    sudo -n iptables -w -t nat -F "$DANTE_DPF_REDFISH_CHAIN"
+  fi
+  sudo -n env "NICO_LOCAL_HOST_COUNT=$NICO_LOCAL_HOST_COUNT" "$lab/enable-dpf-compatibility.sh" --registry-only
+fi
 sudo -n test -s "$runtime/dpf-compatibility/registry.crt"
 start_unit registry-tls "$runtime/bin/registry-proxy" 192.168.49.250:32443 "http://$DANTE_DPF_REGISTRY" \
   "$runtime/dpf-compatibility/registry.crt" "$runtime/dpf-compatibility/registry.key"
 start_unit registry-http "$runtime/bin/registry-proxy" 192.168.50.250:32000 "http://$DANTE_DPF_REGISTRY" - -
-for number in 1 2 3; do
-  start_unit "redfish-$number" \
-    "$runtime/bin/bmc-proxy" "$number" \
-    "$runtime/dpf-compatibility/redfish.crt" "$runtime/dpf-compatibility/redfish.key"
-done
+if [[ $enable_proxy == true ]]; then
+  for number in 1 2 3; do
+    start_unit "redfish-$number" \
+      "$runtime/bin/bmc-proxy" "$number" \
+      "$runtime/dpf-compatibility/redfish.crt" "$runtime/dpf-compatibility/redfish.key"
+  done
+fi
 curl --retry 30 --retry-all-errors --retry-delay 1 --connect-timeout 5 \
   --fail --silent --show-error --insecure --noproxy '*' https://192.168.49.250:32443/v2/ >/dev/null
 kube apply -f - <<EOF
@@ -71,9 +87,9 @@ stringData:
   insecure: "true"
 EOF
 "$lab/publish-site-root.sh" --dpf-only
-kube apply -f "$lab/k8s/dpf-bfb-registry-service.yaml"
+bfb_registry=$("$adapter/bfb-registry.sh")
 node_ip=$(<"$runtime/kubernetes-api-address")
-operator_patch=$(jq -nc --arg ip "$node_ip" --arg bfb "http://192.168.50.250:$DANTE_DPF_BFB_NODE_PORT" '{spec:{overrides:{kubernetesAPIServerVIP:$ip,kubernetesAPIServerPort:16443},provisioningController:{registry:{loadBalancerAddress:$bfb}}}}')
+operator_patch=$(jq -nc --arg ip "$node_ip" --arg bfb "$bfb_registry" '{spec:{overrides:{kubernetesAPIServerVIP:$ip,kubernetesAPIServerPort:16443},provisioningController:{registry:{loadBalancerAddress:$bfb}}}}')
 kube patch dpfoperatorconfig/dpfoperatorconfig -n dpf-operator-system --type=merge -p "$operator_patch"
 KUBECTL_BIN="$example/guest-kubectl.sh" "$example/configure-ovs-cni.sh" "$(<"$runtime/cni/cni-cluster.ref")"
 
