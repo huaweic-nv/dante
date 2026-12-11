@@ -487,13 +487,13 @@ func TestNVKECSCHostDataVolume(t *testing.T) {
 		stub := func(name, body string) { write(filepath.Join(stubs, name), "#!/bin/bash\n"+body+"\n", 0o755) }
 		stub("findmnt", `case "$*" in
   "-no SOURCE /") echo /dev/mapper/root ;;
-  -no\ SOURCE,TARGET*) echo "/dev/vdb $3" ;;
+  -no\ SOURCE,TARGET*) echo "/dev/nvme1n1 $3" ;;
   *) shift $(($# - 1)); [[ -f "`+state+`/"`+key+` ]] ;;
 esac`)
 		stub("lsblk", `case "$*" in
-  "-srno NAME,TYPE /dev/mapper/root") printf 'root lvm\nvda3 part\nvda disk\n' ;;
-  "-bdno NAME,SIZE,TYPE,LABEL") printf 'vda 300000000000 disk\nvdb 214748364800 disk\nvdc 1048576 disk cidata\n' ;;
-  "-no NAME /dev/vdb") echo vdb ;;
+  "-srno NAME,TYPE /dev/mapper/root") printf 'root lvm\nnvme0n1p3 part\nnvme0n1 disk\n' ;;
+  "-bdno NAME,SIZE,TYPE,LABEL") printf 'nvme0n1 300000000000 disk\nnvme1n1 214748364800 disk\nvda 1048576 disk cidata\n' ;;
+  "-no NAME /dev/nvme1n1") echo nvme1n1 ;;
   *) echo "unexpected lsblk $*" >&2; exit 1 ;;
 esac`)
 		stub("blkid", `if [[ $1 == -p ]]; then
@@ -526,7 +526,7 @@ cat `+state+`/label 2>/dev/null`)
 	})
 	t.Run("probe error", func(t *testing.T) {
 		root, out, err := run(t, setup{blkidExit: 4})
-		if err == nil || formatted(root) || !strings.Contains(string(out), "cannot probe /dev/vdb (blkid exit 4)") {
+		if err == nil || formatted(root) || !strings.Contains(string(out), "cannot probe /dev/nvme1n1 (blkid exit 4)") {
 			t.Fatalf("a disk that blkid could not probe was formatted or accepted: %v\n%s", err, out)
 		}
 	})

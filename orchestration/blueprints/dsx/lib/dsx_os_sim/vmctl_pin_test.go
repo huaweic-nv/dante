@@ -114,3 +114,37 @@ func TestHostBMCsForceAStalledGracefulRestart(t *testing.T) {
 		t.Errorf("found %d host BMCs, want the %d named ones", found, len(hosts))
 	}
 }
+
+// csc-host has NVMe disks like a production CSC: its root disk and its data volume both attach through vmctl's nvme
+// controller, so a reimage writes the OS to /dev/nvme0n1, the OS installer's default target.
+func TestCSCHostDisksAreNVMe(t *testing.T) {
+	var spec struct {
+		Volumes map[string]struct {
+			Source     string `yaml:"source"`
+			Controller string `yaml:"controller"`
+		} `yaml:"volumes"`
+	}
+	encoded, err := yaml.Marshal(readStack(t)["csc-host"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(encoded, &spec); err != nil {
+		t.Fatalf("csc-host's volumes are not a vmctl attachment mapping: %v", err)
+	}
+	if root := spec.Volumes["default"]; root.Controller != "nvme" || root.Source != "" {
+		t.Errorf("csc-host's root disk: %+v, want controller nvme", root)
+	}
+	var data []string
+	for name, volume := range spec.Volumes {
+		if name == "default" {
+			continue
+		}
+		data = append(data, name)
+		if volume.Source != "csc-host-data" || volume.Controller != "nvme" {
+			t.Errorf("csc-host volume %s: %+v, want csc-host-data on controller nvme", name, volume)
+		}
+	}
+	if len(data) != 1 {
+		t.Errorf("csc-host attaches volumes %v, want only csc-host-data", data)
+	}
+}

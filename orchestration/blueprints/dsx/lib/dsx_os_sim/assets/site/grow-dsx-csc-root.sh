@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Grow csc-host's root disk online to DSX_CSC_ROOT_GIB (default 256): NKE and NICo boot staging fill the
-# image's 8 GiB root. Resizes the running disk through QEMU's QMP socket, then growpart + resize2fs in
-# the guest; no reboot. Idempotent. Runs as the operator on the outer host. DSX_CSC_ROOT_LAYOUT=lvm grows the NVKE
+# Grow csc-host's root disk to DSX_CSC_ROOT_GIB (default 256): NKE and NICo boot staging fill the image's 8 GiB
+# root. Resizes the running disk through QEMU's QMP socket, then growpart + resize2fs in the guest. QEMU's NVMe
+# controller reads a namespace's size only when it starts, so a guest that does not see the new size of its NVMe root
+# disk is restarted once. Idempotent. Runs as the operator on the outer host. DSX_CSC_ROOT_LAYOUT=lvm grows the NVKE
 # node image's LVM root instead of the first partition.
 set -Eeuo pipefail
 readonly guest=csc-host
@@ -49,19 +50,50 @@ if ((size < target)); then
   size=$(root_size)
   [[ $size =~ ^[0-9]+$ ]] && ((size >= target)) || { echo "$guest's root disk did not grow" >&2; exit 1; }
 fi
+
+# The whole disk under the guest's root file system (virtio vdX or NVMe nvmeXnY) and the size the guest sees, in bytes.
+guest_root() {
+  "$vm" shell "$guest" -- sudo bash -s <<'GUEST'
+set -Eeuo pipefail
+udevadm settle
+# -s walks up from the root file system, an LVM volume or a partition, to its whole disk.
+disk=$(lsblk -srno NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2 == "disk" { print $1; exit }')
+[[ -n $disk ]] || { echo "root disk not found" >&2; exit 1; }
+echo "$disk $(lsblk -bdno SIZE "/dev/$disk")"
+GUEST
+}
+root=$(guest_root)
+read -r disk guest_size <<<"$root"
+[[ $disk =~ ^(vd[a-z]+|nvme[0-9]+n[0-9]+)$ && $guest_size =~ ^[0-9]+$ ]] || { echo "unexpected root disk: $root" >&2; exit 1; }
+if ((guest_size < target)); then
+  "$vm" restart "$guest" </dev/null >/dev/null
+  for attempt in {1..60}; do
+    root=$(guest_root 2>/dev/null) && break
+    ((attempt < 60)) || { echo "$guest did not come back after its restart" >&2; exit 1; }
+    sleep 5
+  done
+  read -r disk guest_size <<<"$root"
+  if [[ ! $guest_size =~ ^[0-9]+$ ]] || ((guest_size < target)); then
+    echo "$guest sees a ${guest_size:-unknown}-byte root disk /dev/$disk, not $target bytes" >&2
+    exit 1
+  fi
+fi
+
 if [[ ${DSX_CSC_ROOT_LAYOUT:-partition} == lvm ]]; then
   # The NVKE node image (csc_host_os: nvke): root is the LVM volume ubuntu-vg/ubuntu-lv on the third partition.
   # The image's own tools (sgdisk, parted, LVM), as its first-boot growth uses. The root must then fill all but the
   # EFI and boot partitions (under 3 GiB) of the disk.
-  "$vm" shell "$guest" -- sudo bash -s "$size_gib" <<'GUEST'
+  "$vm" shell "$guest" -- sudo bash -s "$size_gib" "$disk" <<'GUEST'
 set -Eeuo pipefail
-size_gib=$1
+size_gib=$1 disk=/dev/$2
+# An NVMe disk's partitions take a p before their number (nvme0n1p3), a virtio disk's do not (vda3).
+[[ $disk =~ [0-9]$ ]] && part=${disk}p3 || part=${disk}3
 udevadm settle
-sgdisk -e /dev/vda >/dev/null
-parted -s /dev/vda resizepart 3 100%
-partprobe /dev/vda 2>/dev/null || true
+sgdisk -e "$disk" >/dev/null
+parted -s "$disk" resizepart 3 100%
+partprobe "$disk" 2>/dev/null || true
 udevadm settle
-pvresize /dev/vda3 >/dev/null
+pvresize "$part" >/dev/null
 if [[ $(vgs --noheadings -o vg_free_count ubuntu-vg | tr -d ' ') != 0 ]]; then
   lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv >/dev/null
 fi
@@ -70,6 +102,13 @@ root_gib=$(($(df -B1 --output=size / | tail -1 | tr -d ' ') / 1024 / 1024 / 1024
 ((root_gib >= size_gib * 9 / 10)) || { echo "csc-host's LVM root is ${root_gib} GiB, not about ${size_gib} GiB" >&2; exit 1; }
 GUEST
 else
-  "$vm" shell "$guest" -- sudo sh -c 'udevadm settle; growpart /dev/vda 1 >/dev/null || true; resize2fs /dev/vda1 >/dev/null' </dev/null
+  "$vm" shell "$guest" -- sudo bash -s "$disk" <<'GUEST'
+set -Eeuo pipefail
+disk=/dev/$1
+[[ $disk =~ [0-9]$ ]] && part=${disk}p1 || part=${disk}1
+udevadm settle
+growpart "$disk" 1 >/dev/null || true
+resize2fs "$part" >/dev/null
+GUEST
 fi
 echo "$guest root: $("$vm" shell "$guest" -- df -h --output=size / </dev/null | tail -1 | tr -d ' ')"

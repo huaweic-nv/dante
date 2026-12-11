@@ -270,7 +270,9 @@ With the image, csc-host gets:
 - The static management address `10.44.0.13/24` with the default route
   through `10.44.0.1`, instead of DHCP, and one netplan stanza for `admin0`.
 - The node name `dsx-sim-csc`.
-- Its LVM root grown to 256 GiB.
+- Its LVM root grown to 256 GiB. csc-host's disks are NVMe, like a production
+  CSC's; QEMU's NVMe disk shows its new size only after a restart, so the
+  deploy restarts csc-host once.
 - Its data volume (`csc-host-data`), formatted once and mounted for
   `/var/lib/containerd`, `/var/lib/kubelet` and `/var/lib/etcd`.
 - A kubelet drop-in that sets `--max-pods=220`.
