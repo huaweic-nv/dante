@@ -97,8 +97,9 @@ On 2026-12-08 the adapter gained `--chassis-serial`, which vmctl-library's
 copy does not have. It replaces the serial bmc-mock derives from the BMC's MAC
 address with the configured one, which Redfish reports as the host's system and
 chassis `SerialNumber`; the host's DPUs keep their serials. Only a host-role BMC
-with the `hpe_proliant_dl380a_gen11` profile accepts it, the profile whose
-system and chassis both report that serial; other profiles and DPU BMCs, whose
+with the `hpe_proliant_dl380a_gen11` or `supermicro_server` profile accepts
+it, the profiles whose system and chassis both report that serial; other
+profiles and DPU BMCs, whose
 serial must match their host's inventory, refuse it at startup.
 `nico-local/bmc/run-bmc.sh` passes it only when `BMC_CHASSIS_SERIAL` is set,
 so a BMC without the setting reports the serial it did before.

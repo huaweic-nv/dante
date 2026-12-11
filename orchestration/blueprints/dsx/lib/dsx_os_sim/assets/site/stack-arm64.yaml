@@ -144,7 +144,9 @@ vms:
       NICO_BMC_IMAGE: {valueFrom: {env: NICO_LOCAL_BMC_IMAGE}}
       BMC_MAC: {value: "02:00:00:01:00:04"}
       NICO_REDFISH_HOST_MAC: {value: "02:00:00:01:00:02"}
-      BMC_HARDWARE_PROFILE: {value: hpe_proliant_dl380a_gen11}
+      # The CSC hosts cscHostAutoImage reimages are Supermicro: the role boots their OS CD as UsbCd and reads the
+      # host serial from the system's chassis.
+      BMC_HARDWARE_PROFILE: {value: supermicro_server}
       # A standalone BMC (DANTE run-bmc.sh): Redfish on 443 with authentication and a persistent self-signed
       # certificate; its name is the one the site's Redfish clients verify.
       BMC_PORT: {value: "443"}

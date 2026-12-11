@@ -8,6 +8,9 @@ readonly redfish_curl=${DSX_SITE_OPERATOR_HOME:-$HOME}/dsx-redfish-curl.sh
 readonly roles=(csc dhs dh dh2 dh3)
 declare -A host_bmc_ip=([csc]=10.44.1.14 [dhs]=10.44.1.24 [dh]=10.45.1.34 [dh2]=10.45.1.44 [dh3]=10.45.1.54)
 declare -A dpu_bmc_ip=([csc]=10.44.1.11 [dhs]=10.44.1.21 [dh]=10.45.1.31 [dh2]=10.45.1.41 [dh3]=10.45.1.51)
+# The host system NIC's Redfish interface: bmc-mock's HPE profile (the DHS and data hall hosts) names it DA000000,
+# its Supermicro profile (csc-host) 1.
+declare -A host_system_nic_id=([csc]=1 [dhs]=DA000000 [dh]=DA000000 [dh2]=DA000000 [dh3]=DA000000)
 declare -A host_system_nic_mac=([csc]=02:00:00:01:00:02 [dhs]=02:00:00:02:00:02 [dh]=02:00:00:03:00:02 [dh2]=02:00:00:04:00:02 [dh3]=02:00:00:05:00:02)
 declare -A host_bmc_mac=([csc]=02:00:00:01:00:04 [dhs]=02:00:00:02:00:04 [dh]=02:00:00:03:00:04 [dh2]=02:00:00:04:00:04 [dh3]=02:00:00:05:00:04)
 declare -A dpu_system_nic_mac=([csc]=02:00:00:01:00:03 [dhs]=02:00:00:02:00:03 [dh]=02:00:00:03:00:03 [dh2]=02:00:00:04:00:03 [dh3]=02:00:00:05:00:03)
@@ -55,7 +58,7 @@ for role in "${roles[@]}"; do
     # Stock firmware keeps its factory account until NICo's ingest: the site must not log in, set a password or reset
     # it (a factory reset restarts the BMC and wipes what the site wrote to its flash). The host BMC's contracts hold
     # as for any unit; for the DPU BMC the site checks that a Redfish service answers at the BMC's address and MAC.
-    test "$(redfish_value "$role-host-bmc" "$hip" /redfish/v1/Systems/1/EthernetInterfaces/DA000000 MACAddress)" = "${host_system_nic_mac[$role]}"
+    test "$(redfish_value "$role-host-bmc" "$hip" "/redfish/v1/Systems/1/EthernetInterfaces/${host_system_nic_id[$role]}" MACAddress)" = "${host_system_nic_mac[$role]}"
     test "$(redfish_value "$role-host-bmc" "$hip" /redfish/v1/Managers/1/EthernetInterfaces/1 MACAddress)" = "${host_bmc_mac[$role]}"
     stock_dpu_bmc_service_root "$role-dpu-bmc" "$dip" "${dpu_bmc_mac[$role]}"
     printf 'PASS %s NIC discovery (host BMC; the DPU BMC answers Redfish at its MAC on stock firmware)\n' "$role"
@@ -83,7 +86,7 @@ for role in "${roles[@]}"; do
     [[ $code == 200 || $code == 204 ]] || { echo "FAIL $role-dpu-bmc one-time password: HTTP $code" >&2; exit 1; }
   fi
 
-  test "$(redfish_value "$role-host-bmc" "$hip" /redfish/v1/Systems/1/EthernetInterfaces/DA000000 MACAddress)" = "${host_system_nic_mac[$role]}"
+  test "$(redfish_value "$role-host-bmc" "$hip" "/redfish/v1/Systems/1/EthernetInterfaces/${host_system_nic_id[$role]}" MACAddress)" = "${host_system_nic_mac[$role]}"
   test "$(redfish_value "$role-host-bmc" "$hip" /redfish/v1/Managers/1/EthernetInterfaces/1 MACAddress)" = "${host_bmc_mac[$role]}"
   test "$(dpu_value "$role-dpu-bmc" "$dip" /redfish/v1/Systems/Bluefield/EthernetInterfaces/oob_net0 MACAddress)" = "${dpu_system_nic_mac[$role]}"
   test "$(dpu_value "$role-dpu-bmc" "$dip" /redfish/v1/Managers/Bluefield_BMC/EthernetInterfaces/eth0 MACAddress)" = "${dpu_bmc_mac[$role]}"

@@ -104,8 +104,9 @@ struct Args {
     /// The serial number of the host this BMC manages, which Redfish reports as
     /// its system and chassis `SerialNumber`; for example the serial in the
     /// VM's SMBIOS. Without it, bmc-mock derives the serial from the BMC's MAC
-    /// address. Only a host-role BMC with the `hpe_proliant_dl380a_gen11`
-    /// profile accepts it: other profiles report other serials, and a DPU's
+    /// address. Only a host-role BMC with the `hpe_proliant_dl380a_gen11` or
+    /// `supermicro_server` profile accepts it: other profiles report other
+    /// serials, and a DPU's
     /// serial must match the one its host's inventory reports. The host's DPUs
     /// keep their own serials.
     #[clap(long, value_parser = parse_chassis_serial)]
@@ -208,14 +209,18 @@ impl Args {
                 );
             }
         }
-        // The HPE profile's Redfish system and chassis both report the host's
-        // serial; other profiles report other serials for one or the other.
+        // The HPE and Supermicro server profiles' Redfish system and chassis both
+        // report the host's serial; other profiles report other serials for one
+        // or the other.
         if self.chassis_serial.is_some()
             && (self.machine_role != MachineRole::Host
-                || self.hardware_profile != HardwareType::HpeProliantDl380aGen11)
+                || !matches!(
+                    self.hardware_profile,
+                    HardwareType::HpeProliantDl380aGen11 | HardwareType::SupermicroServer
+                ))
         {
             eyre::bail!(
-                "--chassis-serial requires the host machine role and the hpe_proliant_dl380a_gen11 profile"
+                "--chassis-serial requires the host machine role and the hpe_proliant_dl380a_gen11 or supermicro_server profile"
             );
         }
         Ok(())
@@ -273,20 +278,27 @@ impl Args {
     }
 
     /// The drives upstream's libvirt launcher configures, at the shim's targets.
-    /// A host has the OS CD and the configuration CD; a DPU has only the latter.
+    /// A host has the OS CD and the configuration drive; a DPU has only the latter.
+    /// A host's configuration drive is a USB stick, as on hosts whose BMC mounts
+    /// an installer's seed image over USB beside the OS CD; a DPU's is a CD.
+    /// The guest sees a disk either way: the shim presents every medium as one.
     fn virtual_media(&self) -> (Vec<VirtualMediaDeviceConfig>, BTreeMap<String, String>) {
-        let drive = |id: &'static str, name: &'static str| VirtualMediaDeviceConfig {
-            id: Cow::Borrowed(id),
-            name: Cow::Borrowed(name),
-            media_types: vec![Cow::Borrowed("CD"), Cow::Borrowed("DVD")],
+        let drive = |id: &'static str, name: &'static str, media_types: &[&'static str]| {
+            VirtualMediaDeviceConfig {
+                id: Cow::Borrowed(id),
+                name: Cow::Borrowed(name),
+                media_types: media_types.iter().copied().map(Cow::Borrowed).collect(),
+            }
         };
         let mut devices = vec![];
         let mut targets = BTreeMap::new();
         if self.machine_role == MachineRole::Host {
-            devices.push(drive("Cd", "Operating System Virtual CD"));
+            devices.push(drive("Cd", "Operating System Virtual CD", &["CD", "DVD"]));
             targets.insert("Cd".to_owned(), "sdb".to_owned());
+            devices.push(drive("ConfigCd", "Configuration Virtual USB", &["USBStick"]));
+        } else {
+            devices.push(drive("ConfigCd", "Configuration Virtual CD", &["CD", "DVD"]));
         }
-        devices.push(drive("ConfigCd", "Configuration Virtual CD"));
         targets.insert("ConfigCd".to_owned(), "sdc".to_owned());
         (devices, targets)
     }
@@ -316,6 +328,7 @@ async fn start(
             // The vm daemon relaunches the target from its saved definition on
             // reboot and reset, and consumes its boot selection there.
             restart_loads_persistent_definition: true,
+            virtual_media_timeout: None,
         },
         stop.clone().drop_guard(),
     );

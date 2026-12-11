@@ -64,7 +64,9 @@ the target host. DANTE stages them as `site/` next to DANTE's own in-tree
 - Only `csc-host-bmc` sets `BMC_CHASSIS_SERIAL` (`DSX-CSC-0001`, csc-host's
   SMBIOS serial), which `run-bmc.sh` passes to the adapter as
   `--chassis-serial`; the adapter accepts it only for a host BMC with the
-  `hpe_proliant_dl380a_gen11` profile, which csc-host-bmc uses. The other
+  `hpe_proliant_dl380a_gen11` or `supermicro_server` profile. csc-host-bmc
+  uses `supermicro_server`, the vendor of the CSC hosts the
+  `cscHostAutoImage` component reimages; the data hall host BMCs stay HPE. The other
   BMCs keep bmc-mock's MAC-derived serials
   (`0200000N0004` for a host, `MT0200000N0003` for a DPU), which the data hall
   site configurations' expected machines name.
