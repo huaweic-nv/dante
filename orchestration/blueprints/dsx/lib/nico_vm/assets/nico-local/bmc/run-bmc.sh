@@ -91,6 +91,13 @@ chassis_serial=${BMC_CHASSIS_SERIAL:-}
 case "$chassis_serial" in
   *[!A-Za-z0-9._-]*|-*) echo "invalid BMC_CHASSIS_SERIAL" >&2; exit 2 ;;
 esac
+# How long one virtual media insert may take, in seconds: the vm daemon's virtual media import budget and some margin.
+# Unset or empty keeps bmc-mock's 30 seconds.
+media_timeout=${BMC_VIRTUAL_MEDIA_TIMEOUT_SECONDS:-}
+case "$media_timeout" in
+  ''|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) ;;
+  *) echo "invalid BMC_VIRTUAL_MEDIA_TIMEOUT_SECONDS" >&2; exit 2 ;;
+esac
 
 container_name=nico-bmc
 ready_file=/run/vm-nico-bmc-ready
@@ -197,6 +204,9 @@ if [ "$BMC_MACHINE_ROLE" = dpu ]; then
 fi
 if [ -n "$chassis_serial" ]; then
   set -- "$@" --chassis-serial "$chassis_serial"
+fi
+if [ -n "$media_timeout" ]; then
+  set -- "$@" --virtual-media-timeout-seconds "$media_timeout"
 fi
 if [ "$hpe_legacy_restart" = true ]; then
   set -- "$@" --hpe-ilo5-legacy-graceful-restart

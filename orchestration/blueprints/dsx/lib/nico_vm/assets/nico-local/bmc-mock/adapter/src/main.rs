@@ -111,6 +111,10 @@ struct Args {
     /// keep their own serials.
     #[clap(long, value_parser = parse_chassis_serial)]
     chassis_serial: Option<String>,
+    /// How long one virtual media insert may take: the vm daemon's virtual media import budget
+    /// (.vm.cfg timeouts.virtual-media-import) and some margin. Unset keeps bmc-mock's 30 seconds.
+    #[clap(long)]
+    virtual_media_timeout_seconds: Option<u64>,
     #[clap(long)]
     redfish_auth: bool,
     /// Accepted for compatibility with upstream launch options; only libvirt is supported.
@@ -328,7 +332,7 @@ async fn start(
             // The vm daemon relaunches the target from its saved definition on
             // reboot and reset, and consumes its boot selection there.
             restart_loads_persistent_definition: true,
-            virtual_media_timeout: None,
+            virtual_media_timeout: args.virtual_media_timeout_seconds.map(Duration::from_secs),
         },
         stop.clone().drop_guard(),
     );

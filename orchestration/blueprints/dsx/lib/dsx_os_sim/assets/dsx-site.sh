@@ -759,7 +759,9 @@ stage_tools_and_runtime() {
   # The DPU BMC guests can keep the vm daemon's state lock busy for longer than the 5 s default wait of a vm command,
   # which then fails with "state database is busy". The daemon reads the wait when it starts, so it is written here,
   # before vm setup starts the daemon and this stage restarts it.
-  printf 'ssh:\n  strict-host-key-checking: true\ntimeouts:\n  database-lock: 120s\n' |
+  # A BMC inserts virtual media of up to 8 GiB (an OS installer of over 4 GiB, as a CSC host reimage mounts) and
+  # gives one import 15 minutes: download, upload and insert (vmctl #377 and later).
+  printf 'ssh:\n  strict-host-key-checking: true\nvirtual-media:\n  max-upload-mib: 8192\ntimeouts:\n  database-lock: 120s\n  virtual-media-import: 15m\n' |
     install -m 0644 -o "$OPERATOR" -g "$OPERATOR" /dev/stdin "$STATE/.vm.cfg"
   ln -sfn "$SOURCE" "$OPERATOR_HOME/src/dante-vm"
   ln -sfn "$DANTE_HARDWARE" "$OPERATOR_HOME/src/dante-nico-vm"
