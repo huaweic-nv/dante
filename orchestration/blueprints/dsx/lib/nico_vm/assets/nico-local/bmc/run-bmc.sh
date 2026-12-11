@@ -98,6 +98,12 @@ case "$media_timeout" in
   ''|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) ;;
   *) echo "invalid BMC_VIRTUAL_MEDIA_TIMEOUT_SECONDS" >&2; exit 2 ;;
 esac
+# true: answer InsertMedia and EjectMedia once the change is queued, as a BMC that attaches a remote image at once.
+media_queued=${BMC_VIRTUAL_MEDIA_RETURNS_WHEN_QUEUED:-false}
+case "$media_queued" in
+  true|false) ;;
+  *) echo "invalid BMC_VIRTUAL_MEDIA_RETURNS_WHEN_QUEUED" >&2; exit 2 ;;
+esac
 
 container_name=nico-bmc
 ready_file=/run/vm-nico-bmc-ready
@@ -207,6 +213,9 @@ if [ -n "$chassis_serial" ]; then
 fi
 if [ -n "$media_timeout" ]; then
   set -- "$@" --virtual-media-timeout-seconds "$media_timeout"
+fi
+if [ "$media_queued" = true ]; then
+  set -- "$@" --virtual-media-returns-when-queued
 fi
 if [ "$hpe_legacy_restart" = true ]; then
   set -- "$@" --hpe-ilo5-legacy-graceful-restart

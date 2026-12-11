@@ -149,6 +149,9 @@ vms:
       BMC_HARDWARE_PROFILE: {value: supermicro_server}
       # A CSC host reimage mounts an OS installer of over 4 GiB: the vm daemon's 15-minute import budget and a minute.
       BMC_VIRTUAL_MEDIA_TIMEOUT_SECONDS: {value: "960"}
+      # A Supermicro BMC attaches a remote image at once and reads it on demand; this one imports the whole image,
+      # which takes longer than the reimage's Redfish client waits for InsertMedia.
+      BMC_VIRTUAL_MEDIA_RETURNS_WHEN_QUEUED: {value: "true"}
       # A standalone BMC (DANTE run-bmc.sh): Redfish on 443 with authentication and a persistent self-signed
       # certificate; its name is the one the site's Redfish clients verify.
       BMC_PORT: {value: "443"}

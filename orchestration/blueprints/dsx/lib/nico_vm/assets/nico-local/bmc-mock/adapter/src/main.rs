@@ -115,6 +115,11 @@ struct Args {
     /// (.vm.cfg timeouts.virtual-media-import) and some margin. Unset keeps bmc-mock's 30 seconds.
     #[clap(long)]
     virtual_media_timeout_seconds: Option<u64>,
+    /// Answer InsertMedia and EjectMedia once the change is queued, as a BMC that attaches a
+    /// remote image at once; the drive reports the image at once and is cleared if the import
+    /// fails. For an installer image whose import takes longer than a Redfish client waits.
+    #[clap(long)]
+    virtual_media_returns_when_queued: bool,
     #[clap(long)]
     redfish_auth: bool,
     /// Accepted for compatibility with upstream launch options; only libvirt is supported.
@@ -333,6 +338,7 @@ async fn start(
             // reboot and reset, and consumes its boot selection there.
             restart_loads_persistent_definition: true,
             virtual_media_timeout: args.virtual_media_timeout_seconds.map(Duration::from_secs),
+            virtual_media_returns_when_queued: args.virtual_media_returns_when_queued,
         },
         stop.clone().drop_guard(),
     );
