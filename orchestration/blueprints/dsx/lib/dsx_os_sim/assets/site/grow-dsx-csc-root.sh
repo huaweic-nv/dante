@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Grow csc-host's root disk to DSX_CSC_ROOT_GIB (default 256): NKE and NICo boot staging fill the image's 8 GiB
-# root. Resizes the running disk through QEMU's QMP socket, then growpart + resize2fs in the guest. QEMU's NVMe
-# controller reads a namespace's size only when it starts, so a guest that does not see the new size of its NVMe root
-# disk is restarted once. Idempotent. Runs as the operator on the outer host. DSX_CSC_ROOT_LAYOUT=lvm grows the NVKE
+# root. A virtio root is resized while it runs, through QEMU's QMP socket. QEMU's NVMe controller does not allow a
+# live resize (it unshares the resize permission), so an NVMe root is resized with qemu-img while csc-host is stopped,
+# then started again. Then growpart + resize2fs (or the LVM steps) run in the guest. Idempotent. Runs as the operator on the outer host. DSX_CSC_ROOT_LAYOUT=lvm grows the NVKE
 # node image's LVM root instead of the first partition.
 set -Eeuo pipefail
 readonly guest=csc-host
@@ -45,8 +45,33 @@ for block in json.load(sys.stdin)["return"]:
 target=$((size_gib * 1024 * 1024 * 1024))
 size=$(root_size)
 [[ $size =~ ^[0-9]+$ ]] || { echo "cannot read $guest's root disk size" >&2; exit 1; }
+# The root disk's image file and format, as QEMU opened it.
+root_image() {
+  qmp '{"execute":"query-block"}' | python3 -c '
+import json, sys
+for block in json.load(sys.stdin)["return"]:
+    if block["device"] == "vm-root-disk":
+        print(block["inserted"]["image"]["filename"], block["inserted"]["image"]["format"])'
+}
+wait_guest() {
+  for attempt in {1..60}; do
+    "$vm" shell "$guest" -- true </dev/null >/dev/null 2>&1 && return 0
+    ((attempt < 60)) || { echo "$guest did not come back after $1" >&2; exit 1; }
+    sleep 5
+  done
+}
 if ((size < target)); then
-  qmp "{\"execute\":\"block_resize\",\"arguments\":{\"device\":\"vm-root-disk\",\"size\":$target}}" >/dev/null
+  if ! error=$(qmp "{\"execute\":\"block_resize\",\"arguments\":{\"device\":\"vm-root-disk\",\"size\":$target}}" 2>&1 >/dev/null); then
+    [[ $error == *"Permission conflict"*resize* ]] || { echo "$guest's root disk resize failed: $error" >&2; exit 1; }
+    read -r image format < <(root_image)
+    [[ -f $image && $format =~ ^(qcow2|raw)$ ]] || { echo "cannot resize $guest's root image offline: ${image:-?} ${format:-?}" >&2; exit 1; }
+    "$vm" stop "$guest" </dev/null >/dev/null || "$vm" kill "$guest" </dev/null >/dev/null
+    qemu-img resize -f "$format" "$image" "$target" >/dev/null
+    "$vm" start "$guest" </dev/null >/dev/null
+    wait_guest "its offline root disk resize"
+    qmp_socket=$(ps -eo args | grep -F -- "$id" | grep -oE -- '-qmp unix:[^,]*' | head -1 | sed 's/-qmp unix://' || true)
+    [[ -S $qmp_socket ]] || { echo "no QMP socket for $guest after its restart" >&2; exit 1; }
+  fi
   size=$(root_size)
   [[ $size =~ ^[0-9]+$ ]] && ((size >= target)) || { echo "$guest's root disk did not grow" >&2; exit 1; }
 fi
@@ -66,17 +91,8 @@ root=$(guest_root)
 read -r disk guest_size <<<"$root"
 [[ $disk =~ ^(vd[a-z]+|nvme[0-9]+n[0-9]+)$ && $guest_size =~ ^[0-9]+$ ]] || { echo "unexpected root disk: $root" >&2; exit 1; }
 if ((guest_size < target)); then
-  "$vm" restart "$guest" </dev/null >/dev/null
-  for attempt in {1..60}; do
-    root=$(guest_root 2>/dev/null) && break
-    ((attempt < 60)) || { echo "$guest did not come back after its restart" >&2; exit 1; }
-    sleep 5
-  done
-  read -r disk guest_size <<<"$root"
-  if [[ ! $guest_size =~ ^[0-9]+$ ]] || ((guest_size < target)); then
-    echo "$guest sees a ${guest_size:-unknown}-byte root disk /dev/$disk, not $target bytes" >&2
-    exit 1
-  fi
+  echo "$guest sees a $guest_size-byte root disk /dev/$disk, not $target bytes" >&2
+  exit 1
 fi
 
 if [[ ${DSX_CSC_ROOT_LAYOUT:-partition} == lvm ]]; then
