@@ -288,6 +288,24 @@ the `dante_topology_images` and `topology` stages again. If guests of the
 simulator run, the deploy stops before its first stage. Run
 `destroy-dsx-site` first.
 
+### Reimaging csc-host through its BMC
+
+A bring-up can reinstall csc-host through its BMC with the CSC OS installer
+and Config ISO (dsx-cluster-bootstrap's `cscHostAutoImage`). The operator runs
+`site/reimage-dsx-csc-host.sh` around it, from the staged assets:
+
+- `prepare`, before the reset: detaches vmctl's config drive from csc-host,
+  which restarts once on its OS. The drive is a second file system labelled
+  `CIDATA`, and the installed OS could take it for the Config ISO.
+- `adopt KEY`, after the reimage: with the private key of the `vm` account
+  that the Config ISO creates, authorizes vmctl's guest key for `vm`, serves
+  SSH on the vsock for `vm shell`, and trusts the new host key in vm's
+  managed known_hosts. Then it grows the LVM root, mounts the data volume and
+  sets the pod limit, as the deploy does for the NVKE node image.
+
+The NVKE image checks then skip csc-host, and the DHCP hand-off leaves it
+alone: it keeps the Config ISO's static addresses.
+
 ## Parameters
 
 | Parameter | Type | Default | Required | Description |

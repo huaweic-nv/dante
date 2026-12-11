@@ -13,6 +13,11 @@ readonly node_name=${1:?usage: check-dsx-nvke-csc-host.sh NODE_NAME}
 readonly image=nvke/node-arm64
 
 [[ $node_name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || { echo "invalid node name: $node_name" >&2; exit 1; }
+# cscHostAutoImage replaced the image with the CSC OS (reimage-dsx-csc-host.sh); the bring-up checks that one.
+if "$vm" shell "$guest" -- test -e /var/lib/dsxos/.cidata-consumed </dev/null >/dev/null 2>&1; then
+  echo "SKIP $guest runs a reimaged CSC OS, not the $image image"
+  exit 0
+fi
 actual=$("$vm" inspect "$guest" </dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("image", ""))')
 [[ $actual == "$image" || $actual == */"$image" ]] || { echo "$guest runs image '$actual', not $image" >&2; exit 1; }
 
