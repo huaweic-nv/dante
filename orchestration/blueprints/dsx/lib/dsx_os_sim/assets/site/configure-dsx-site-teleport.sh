@@ -8,12 +8,14 @@
 # - a Teleport Community Edition auth and proxy service on the simulator host, on the site-admin gateway
 #   (10.44.0.1:443), with a certificate for that address from a CA of this simulator;
 # - a Teleport SSH agent in csc-host that joins the proxy with a static token of this simulator and keeps the guest's
-#   own host name as its node name;
+#   own host name as its node name, and the simulator host itself as the node dsx-site-host (a site's ISO server is
+#   such a node);
 # - a CI user that may log in as the guest's operator (vm on the NVKE image, ubuntu on the node image), and for the
 #   simulator's operator a short-lived tsh identity file and the same identity as an OpenSSH key and certificate.
 #
 # What the operator gets is in $DSX_SITE_OPERATOR_HOME/dsx-site-teleport, published by publish-dsx-site-access.sh:
-# ca.pem, identity (tsh -i, TELEPORT_IDENTITY_FILE), id_ecdsa and id_ecdsa-cert.pub, and tsh.
+# ca.pem, identity (tsh -i, TELEPORT_IDENTITY_FILE), id_ecdsa and id_ecdsa-cert.pub, known_hosts (the nodes' host
+# CA), and tsh.
 #
 # Usage: configure-dsx-site-teleport.sh install | credentials | remove
 #   install      start the service, put the agent in csc-host and issue the credentials. Idempotent.
@@ -50,7 +52,8 @@ as_operator() {
   uid=$(id -u "$operator")
   sudo -n -u "$operator" -H env HOME="$operator_home" XDG_RUNTIME_DIR="/run/user/$uid" "$@"
 }
-tctl() { as_root "$bin/tctl" -c "$etc/teleport.yaml" "$@"; }
+# tctl reaches the auth service through the proxy, whose certificate the site CA signs.
+tctl() { as_root env SSL_CERT_FILE="$etc/ca.pem" "$bin/tctl" -c "$etc/teleport.yaml" "$@"; }
 
 # Teleport's release tarball for the host's architecture, checked against its pinned digest and unpacked once.
 fetch() {
@@ -104,10 +107,11 @@ start_service() {
   token=$(as_root cat "$etc/token")
   as_root install -d -m 0700 "$data"
   as_root install -m 0600 /dev/stdin "$etc/teleport.yaml" <<CONF
-# The DSX site's Teleport: auth and proxy on the site-admin gateway. No SSH service on the simulator host.
+# The DSX site's Teleport: auth and proxy on the site-admin gateway, and the simulator host as a node (the site's
+# ISO server for tools that stage installer media there).
 version: v3
 teleport:
-  nodename: dsx-site-teleport
+  nodename: dsx-site-host
   data_dir: $data
   log:
     output: stderr
@@ -127,7 +131,10 @@ proxy_service:
     - key_file: $etc/proxy.key
       cert_file: $etc/proxy.pem
 ssh_service:
-  enabled: false
+  enabled: true
+  listen_addr: $address:3022
+  labels:
+    dsx-site-node: simulator-host
 CONF
   as_root install -m 0644 /dev/stdin "$units/$unit" <<UNIT
 [Unit]
@@ -215,7 +222,7 @@ proxy_service:
 ssh_service:
   enabled: true
   labels:
-    dsx-site-guest: '"$guest"'
+    dsx-site-node: '"$guest"'
 CONF
 cat >/etc/systemd/system/dsx-site-teleport.service <<UNIT
 [Unit]
@@ -240,7 +247,7 @@ systemctl restart dsx-site-teleport.service
   until tctl get nodes --format=json 2>/dev/null | python3 -c '
 import json, sys
 nodes = json.load(sys.stdin) or []
-sys.exit(not any(n["metadata"].get("labels", {}).get("dsx-site-guest") == sys.argv[1] for n in nodes))' "$guest"; do
+sys.exit(not any(n["metadata"].get("labels", {}).get("dsx-site-node") == sys.argv[1] for n in nodes))' "$guest"; do
     ((SECONDS < deadline)) || fail "the Teleport agent in $guest did not join"
     sleep 2
   done
@@ -259,6 +266,11 @@ issue_credentials() {
   as_root install -m 0600 -o "$operator" -g "$group" "$work/id_ecdsa" "$credentials/id_ecdsa"
   as_root install -m 0644 -o "$operator" -g "$group" "$work/id_ecdsa-cert.pub" "$credentials/id_ecdsa-cert.pub"
   as_root install -m 0644 -o "$operator" -g "$group" "$etc/ca.pem" "$credentials/ca.pem"
+  # Trust for the nodes' host certificates, for ssh through `tsh proxy ssh`. tctl names the cluster's own domain; the
+  # nodes are reached by their node names, so the line names every host.
+  tctl auth export --type=host | sed -E 's/^@cert-authority [^ ]+ /@cert-authority * /' |
+    as_root install -m 0644 -o "$operator" -g "$group" /dev/stdin "$credentials/known_hosts"
+  grep -q '^@cert-authority \* ' "$credentials/known_hosts" || fail "could not export the Teleport host CA"
   as_root install -m 0755 -o "$operator" -g "$group" "$bin/tsh" "$credentials/tsh"
   as_root rm -rf -- "$work"
   # The identity works as the operator would use it.

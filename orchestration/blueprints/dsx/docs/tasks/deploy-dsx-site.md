@@ -184,7 +184,10 @@ At the end of the topology stage, the task does these steps:
 2. Make a CA for the site, a certificate for `10.44.0.1` signed by it, and a
    join token, once, in `/etc/dsx-site-teleport`.
 3. Start the Teleport auth and proxy service on `10.44.0.1:443` as
-   `dsx-site-teleport.service`, and wait until it answers.
+   `dsx-site-teleport.service`, and wait until it answers. The same service
+   makes the simulator host a node, `dsx-site-host` on `10.44.0.1:3022`, for
+   tools that stage installer media on a site host they reach through
+   Teleport.
 4. Create the role and user `dsx-site-ci`, which may log in as `vm` or
    `ubuntu` on any node.
 5. Install the Teleport SSH agent in csc-host. It joins with the token and
@@ -192,7 +195,8 @@ At the end of the topology stage, the task does these steps:
 6. Issue the operator's credentials for `dsx-site-ci` into
    `dsx-site-teleport` in the operator's home: `identity` (for `tsh -i` or
    `TELEPORT_IDENTITY_FILE`), the same identity as an OpenSSH key and
-   certificate (`id_ecdsa`, `id_ecdsa-cert.pub`), `ca.pem` and `tsh`. They
+   certificate (`id_ecdsa`, `id_ecdsa-cert.pub`), `ca.pem`, `known_hosts`
+   (the nodes' host CA, for any host name) and `tsh`. They
    expire after 24 hours; `configure-dsx-site-teleport.sh credentials` issues
    new ones.
 
