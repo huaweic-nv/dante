@@ -169,6 +169,40 @@ These points are not measured:
 - A host that is short of memory.
 - `host_ksm` together with `host_container.enabled`.
 
+## Site Teleport
+
+`site_teleport: true` gives the site the path that operators use to reach a
+production site's CSC hosts: a Teleport proxy and an agent on each host. Tools
+that check the operator's `tsh` session against the site's proxy and reach the
+host with `tsh proxy ssh`, such as the CSC host reimage, then run against the
+simulator unchanged.
+
+At the end of the topology stage, the task does these steps:
+
+1. Download Teleport 18.7.4 for the host's architecture from
+   `cdn.teleport.dev` and check it against its pinned digest.
+2. Make a CA for the site, a certificate for `10.44.0.1` signed by it, and a
+   join token, once, in `/etc/dsx-site-teleport`.
+3. Start the Teleport auth and proxy service on `10.44.0.1:443` as
+   `dsx-site-teleport.service`, and wait until it answers.
+4. Create the role and user `dsx-site-ci`, which may log in as `vm` or
+   `ubuntu` on any node.
+5. Install the Teleport SSH agent in csc-host. It joins with the token and
+   keeps the guest's host name as its node name.
+6. Issue the operator's credentials for `dsx-site-ci` into
+   `dsx-site-teleport` in the operator's home: `identity` (for `tsh -i` or
+   `TELEPORT_IDENTITY_FILE`), the same identity as an OpenSSH key and
+   certificate (`id_ecdsa`, `id_ecdsa-cert.pub`), `ca.pem` and `tsh`. They
+   expire after 24 hours; `configure-dsx-site-teleport.sh credentials` issues
+   new ones.
+
+The acceptance stage adds `TELEPORT_PROXY`, `TELEPORT_CA_CERT`,
+`TELEPORT_IDENTITY_FILE`, `TELEPORT_SSH_KEY` and `TELEPORT_TSH` to
+`dsx-site-endpoints`. Clients must trust the site CA, for example with
+`SSL_CERT_FILE`. This is Teleport Community Edition, so a host can join only
+with the token: a host that a reimage installs again joins only when its
+image joins the same way.
+
 ## Site NTP server
 
 `site_ntp_server: true` serves the simulator host's clock to the site over NTP.
@@ -284,6 +318,7 @@ simulator run, the deploy stops before its first stage. Run
 | `tpm_ca_cert_file` | path | `""` | No | TPM manufacturer CA certificate (PEM) that matches `tpm_ca_key_file`. The CA signs the EK and platform certificates of the hosts |
 | `host_ksm` | boolean | `false` | No | Turn Linux KSM (kernel same-page merging) on for the host after the site is accepted, and start the guests that use nested virtualization with `mem-merge=off`. Takes effect on a fresh deploy |
 | `site_ntp_server` | boolean | `false` | No | Serve the simulator host's clock over NTP on the site's admin and OOB gateways, for site machines without a clock of their own. Does not adjust the host's clock |
+| `site_teleport` | boolean | `false` | No | Run Teleport Community Edition on the site-admin gateway (`10.44.0.1:443`) with an SSH agent in csc-host, and give the operator a short-lived CI identity for it. Downloads Teleport from `cdn.teleport.dev` |
 | `csc_host_os` | string | `ubuntu` | No | OS image of csc-host. `ubuntu`, the default, boots csc-host on the site's node image. `nvke` builds the NVKE node OS image from source and boots csc-host on it, for the nkectl CSC bootstrap. See [csc-host on the NVKE node OS](deploy-dsx-site.md#csc-host-on-the-nvke-node-os) |
 | `nvke_repository` | string | `""` | No | NVKE source repository (HTTPS) for the `csc_host_os: nvke` image build. Empty uses the repository in the dsx-site NVKE lock. The URL must not contain a user name or token; set `git_token` instead. Not valid with `csc_host_os: ubuntu` |
 | `host_container.enabled` | boolean | `false` | No | Run every dsx-site stage in a privileged Ubuntu 24.04 systemd container on the host |
@@ -440,6 +475,9 @@ To turn KSM on for the host, add `host_ksm: true` to the task settings.
 
 To serve the host's clock to the site over NTP, add `site_ntp_server: true`
 to the task settings.
+
+To reach csc-host through Teleport, add `site_teleport: true` to the task
+settings.
 
 To run only some stages, set `stages`, for example `stages: [topology,
 acceptance]`.

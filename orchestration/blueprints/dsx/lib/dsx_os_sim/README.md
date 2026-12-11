@@ -141,6 +141,7 @@ paths to the input files.
 | `DSX_SITE_VMCTL_REVISION`, `DSX_SITE_VMCTL_LIBRARY_REVISION`, `DSX_SITE_INFRASIM_COMMIT` | `vmctl_revision`, `vmctl_library_revision` and `infrasim_commit`; set only when the setting is not empty |
 | `DSX_SITE_HOST_KSM` | `true` when `host_ksm` is on; not set otherwise |
 | `DSX_SITE_NTP_SERVER` | `true` when `site_ntp_server` is on or `stock_dpu_bmc.units` names a unit; not set otherwise |
+| `DSX_SITE_TELEPORT` | `true` when `site_teleport` is on; not set otherwise |
 | `DSX_SITE_CSC_HOST_OS`, `DSX_SITE_NVKE_REPOSITORY` | `csc_host_os` and `nvke_repository`; set only when `csc_host_os` is `nvke` (and, for the repository, when it is set). Without `DSX_SITE_CSC_HOST_OS`, the scripts use `ubuntu`, the default |
 
 The tasks add these variables for single scripts:

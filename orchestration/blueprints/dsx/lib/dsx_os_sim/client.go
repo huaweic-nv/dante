@@ -395,6 +395,10 @@ func (c Client) env(digest string) map[string]string {
 	if c.site.NTPServerEnabled() || bmc.Enabled() {
 		env["DSX_SITE_NTP_SERVER"] = "true"
 	}
+	// site_teleport reaches the scripts only when it is on; without it, dsx-site.sh starts no Teleport.
+	if c.site.TeleportEnabled() {
+		env["DSX_SITE_TELEPORT"] = "true"
+	}
 	return env
 }
 

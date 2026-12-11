@@ -364,6 +364,30 @@ func TestEnvPassesSiteNTPServerOnlyWhenOn(t *testing.T) {
 	}
 }
 
+// The scripts get DSX_SITE_TELEPORT only when site_teleport is on, and the setting is off by default.
+func TestEnvPassesSiteTeleportOnlyWhenOn(t *testing.T) {
+	off, on := false, true
+	plain := NewClient(nil, types.Site{}).env("digest")
+	for name, site := range map[string]types.Site{"unset": {}, "false": {SiteTeleport: &off}} {
+		env := NewClient(nil, site).env("digest")
+		if value, ok := env["DSX_SITE_TELEPORT"]; ok || len(env) != len(plain) {
+			t.Errorf("site_teleport %s: DSX_SITE_TELEPORT=%q, %d variables, want none and %d", name, value, len(env), len(plain))
+		}
+	}
+	env := NewClient(nil, types.Site{SiteTeleport: &on}).env("digest")
+	if env["DSX_SITE_TELEPORT"] != "true" || len(env) != len(plain)+1 {
+		t.Errorf("site_teleport true: DSX_SITE_TELEPORT = %q with %d variables, want true and %d",
+			env["DSX_SITE_TELEPORT"], len(env), len(plain)+1)
+	}
+	var site types.Site
+	if err := defaults.Set(&site); err != nil {
+		t.Fatal(err)
+	}
+	if site.SiteTeleport == nil || *site.SiteTeleport || site.TeleportEnabled() || (types.Site{}).TeleportEnabled() {
+		t.Fatalf("site_teleport default = %v, want false", site.SiteTeleport)
+	}
+}
+
 // host_ksm is off unless the configuration turns it on.
 func TestHostKSMDefaultsToOff(t *testing.T) {
 	var site types.Site

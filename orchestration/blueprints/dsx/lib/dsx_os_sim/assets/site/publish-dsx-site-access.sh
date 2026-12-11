@@ -58,6 +58,13 @@ if [[ $host_arch == arm64 ]]; then
 else
   printf '%s\n' DHS_HOST_IP=10.44.0.23 DH_HOST_IP=10.45.0.33 DH2_HOST_IP=10.45.0.43 DH3_HOST_IP=10.45.0.53 >>"$pending"
 fi
+# site_teleport: the proxy and the operator's CI credentials (configure-dsx-site-teleport.sh).
+teleport=$operator_home/dsx-site-teleport
+if [[ -s $teleport/identity ]]; then
+  printf '%s\n' TELEPORT_PROXY=10.44.0.1:443 "TELEPORT_CA_CERT=$teleport/ca.pem" \
+    "TELEPORT_IDENTITY_FILE=$teleport/identity" "TELEPORT_SSH_KEY=$teleport/id_ecdsa" "TELEPORT_TSH=$teleport/tsh" \
+    >>"$pending"
+fi
 chown "$operator:$operator_group" "$pending"
 mv -f -- "$pending" "$destination"
 

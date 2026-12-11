@@ -44,6 +44,7 @@ type Site struct {
 	TPMCACertFile             string        `yaml:"tpm_ca_cert_file" path:"true" helptext:"TPM manufacturer CA certificate (PEM) that matches tpm_ca_key_file; it signs the hosts' EK and platform certificates"`
 	HostKSM                   *bool         `yaml:"host_ksm" default:"false" helptext:"Turn Linux KSM (kernel same-page merging) on for the host after the site is accepted, and start the guests that use nested virtualization with mem-merge=off. Trades scanner CPU time for guest memory; takes effect on a fresh deploy"`
 	SiteNTPServer             *bool         `yaml:"site_ntp_server" default:"false" helptext:"Serve the simulator host's clock over NTP on the site's admin and OOB gateways, for site machines without a clock of their own. Does not adjust the host's clock"`
+	SiteTeleport              *bool         `yaml:"site_teleport" default:"false" helptext:"Run a Teleport Community Edition auth and proxy service on the site-admin gateway (10.44.0.1:443) with an SSH agent in csc-host, and give the operator a short-lived CI identity for it (dsx-site-teleport in the operator's home), for tools that reach the CSC hosts through Teleport. Downloads Teleport from cdn.teleport.dev"`
 	CSCHostOS                 string        `yaml:"csc_host_os" default:"ubuntu" helptext:"OS image of csc-host: ubuntu (the default: the site's node image) or nvke (the NVKE node OS image, built from the source pinned in the dsx-site NVKE lock, with a static management address, the node name dsx-sim-csc, a Kubernetes data volume and a kubelet pod limit of 220, for the nkectl CSC bootstrap)"`
 	NVKERepository            string        `yaml:"nvke_repository" helptext:"NVKE source repository (HTTPS) for the csc_host_os nvke image build; empty uses the repository in the dsx-site NVKE lock. No user name or token in the URL; use git_token. Not valid with csc_host_os ubuntu"`
 	HostContainer             HostContainer `yaml:"host_container" helptext:"Run the dsx-site userland (Ubuntu 24.04) in a privileged systemd container on the host"`
@@ -155,6 +156,11 @@ func (s Site) KSMEnabled() bool {
 // NTPServerEnabled reports whether the deploy serves the host's clock to the site over NTP.
 func (s Site) NTPServerEnabled() bool {
 	return s.SiteNTPServer != nil && *s.SiteNTPServer
+}
+
+// TeleportEnabled reports whether the deploy runs the site's Teleport.
+func (s Site) TeleportEnabled() bool {
+	return s.SiteTeleport != nil && *s.SiteTeleport
 }
 
 // ContainerEnabled reports whether stages run inside the host container.

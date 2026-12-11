@@ -37,6 +37,9 @@ tasks:
     # host_ksm: true
     # Serve the host's clock over NTP on the site gateways, for site machines without a clock. See deploy-dsx-site.
     # site_ntp_server: true
+    # Teleport on the site-admin gateway with an agent in csc-host, for tools that reach the CSC hosts through
+    # Teleport. See deploy-dsx-site.
+    # site_teleport: true
     # Run the Ubuntu 24.04 userland in a container. On an Ubuntu 24.04 host, dsx-site can also run on the host.
     host_container:
       enabled: true

@@ -136,6 +136,10 @@ readonly HOST_KSM=${DSX_SITE_HOST_KSM:-false}
 # site_ntp_server: true serves the host's clock over NTP on the site's admin and OOB gateways
 # (configure-dsx-site-ntp.sh), for site machines without a clock of their own. false, the default, starts nothing.
 readonly SITE_NTP_SERVER=${DSX_SITE_NTP_SERVER:-false}
+# site_teleport: true runs Teleport on the site-admin gateway with an agent in csc-host
+# (configure-dsx-site-teleport.sh), for tools that reach the CSC hosts through Teleport. false, the default, starts
+# nothing.
+readonly SITE_TELEPORT=${DSX_SITE_TELEPORT:-false}
 readonly KSM_DIR=/sys/kernel/mm/ksm
 readonly KSM_PROC=/proc
 readonly KSM_PAGES_TO_SCAN=5000
@@ -1695,6 +1699,14 @@ stage_destroy() {
       failed=1
     fi
   fi
+  # The site Teleport exists only on a host that was deployed with site_teleport. Its unit or configuration marks it.
+  if [[ -e ${DSX_SITE_TELEPORT_UNIT_DIR:-/etc/systemd/system}/dsx-site-teleport.service ||
+    -d ${DSX_SITE_TELEPORT_ETC:-/etc/dsx-site-teleport} ]]; then
+    if ! DSX_SITE_OPERATOR="$OPERATOR" bash "$ASSETS/configure-dsx-site-teleport.sh" remove; then
+      log "ERROR: the site Teleport was not removed; run destroy again once its service can be stopped"
+      failed=1
+    fi
+  fi
   if [[ -x "$ROOT/bin/vm" ]]; then
     for manifest in "$DANTE_HARDWARE"/nico-local/dsx-site-roles/stack-*.yaml; do
       [[ -f $manifest ]] || continue
@@ -1805,6 +1817,10 @@ stage_topology_finish() {
   else
     as_operator bash "$ASSETS/grow-dsx-csc-root.sh"
   fi
+  # site_teleport: csc-host is up and has its gateway; start the site's Teleport and put its agent in csc-host.
+  [[ $SITE_TELEPORT != true ]] ||
+    DSX_SITE_ROOT="$ROOT" DSX_SITE_HOST_ARCH="$OUTER_ARCH" DSX_SITE_OPERATOR="$OPERATOR" VM_BIN="$ROOT/bin/vm" \
+      bash "$ASSETS/configure-dsx-site-teleport.sh" install || fail "the site Teleport did not start"
 }
 
 main() {
