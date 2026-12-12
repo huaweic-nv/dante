@@ -95,9 +95,9 @@ vms:
     # peak working set was 25.2 GiB.
     cpus: 24
     memory_mib: 49152
-    # NVMe like a production CSC, whose OS disk and separate data disk are both NVMe: the root disk is /dev/nvme0n1, the
-    # data disk /dev/nvme1n1, and vmctl's config drive stays virtio. The root disk must stay the smaller one, because the
-    # DSXOS installer's default disk strategy picks the smallest disk.
+    # NVMe like a production CSC, whose OS disk and separate data disk are both NVMe; vmctl's config drive stays virtio.
+    # The two NVMe names are not stable across boots, and the DSXOS installer's default strategy picks the smallest
+    # disk, so the root disk must stay the smaller one.
     volumes:
       default: {controller: nvme}
       data: {source: csc-host-data, controller: nvme}
