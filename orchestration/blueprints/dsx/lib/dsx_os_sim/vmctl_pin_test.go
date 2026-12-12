@@ -6,6 +6,7 @@ package dsx_os_sim
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -116,7 +117,7 @@ func TestHostBMCsForceAStalledGracefulRestart(t *testing.T) {
 }
 
 // csc-host has NVMe disks like a production CSC: its root disk and its data volume both attach through vmctl's nvme
-// controller, so a reimage writes the OS to /dev/nvme0n1, the OS installer's default target.
+// controller, so a reimage writes the OS to the root disk, /dev/nvme0n1.
 func TestCSCHostDisksAreNVMe(t *testing.T) {
 	var spec struct {
 		Volumes map[string]struct {
@@ -146,5 +147,31 @@ func TestCSCHostDisksAreNVMe(t *testing.T) {
 	}
 	if len(data) != 1 {
 		t.Errorf("csc-host attaches volumes %v, want only csc-host-data", data)
+	}
+}
+
+// The DSXOS installer images the smallest disk by default, so csc-host's data volume must stay larger than the root
+// disk that grow-dsx-csc-root.sh sizes; otherwise a reimage overwrites the data disk and leaves the old root behind.
+func TestCSCHostDataDiskIsLargerThanRoot(t *testing.T) {
+	var stack struct {
+		Volumes map[string]struct {
+			Size string `yaml:"size"`
+		} `yaml:"volumes"`
+	}
+	if err := yaml.Unmarshal([]byte(readAsset(t, "assets/site/stack-arm64.yaml")), &stack); err != nil {
+		t.Fatal(err)
+	}
+	size := regexp.MustCompile(`^([0-9]+)GiB$`).FindStringSubmatch(stack.Volumes["csc-host-data"].Size)
+	if size == nil {
+		t.Fatalf("csc-host-data size %q, want <n>GiB", stack.Volumes["csc-host-data"].Size)
+	}
+	root := regexp.MustCompile(`DSX_CSC_ROOT_GIB:-([0-9]+)`).FindStringSubmatch(readAsset(t, "assets/site/grow-dsx-csc-root.sh"))
+	if root == nil {
+		t.Fatal("grow-dsx-csc-root.sh does not set a default DSX_CSC_ROOT_GIB")
+	}
+	data, _ := strconv.Atoi(size[1])
+	rootGiB, _ := strconv.Atoi(root[1])
+	if data <= rootGiB {
+		t.Errorf("csc-host-data is %d GiB, want more than the %d GiB root disk", data, rootGiB)
 	}
 }

@@ -81,7 +81,8 @@ networks:
   dh3-tmfifo: {mtu: 1500}
 
 volumes:
-  csc-host-data: {size: 200GiB}
+  # Larger than csc-host's 256 GiB root disk, as on a production CSC: the DSXOS installer images the smallest disk.
+  csc-host-data: {size: 512GiB}
   dhs-host-data: {size: 200GiB}
 
 vms:
@@ -94,8 +95,9 @@ vms:
     # peak working set was 25.2 GiB.
     cpus: 24
     memory_mib: 49152
-    # NVMe like a production CSC, whose OS disk and separate data disk are both NVMe. The root disk enumerates first, as
-    # /dev/nvme0n1 (the OS installer's default target), the data disk as /dev/nvme1n1; vmctl's config drive stays virtio.
+    # NVMe like a production CSC, whose OS disk and separate data disk are both NVMe: the root disk is /dev/nvme0n1, the
+    # data disk /dev/nvme1n1, and vmctl's config drive stays virtio. The root disk must stay the smaller one, because the
+    # DSXOS installer's default disk strategy picks the smallest disk.
     volumes:
       default: {controller: nvme}
       data: {source: csc-host-data, controller: nvme}
