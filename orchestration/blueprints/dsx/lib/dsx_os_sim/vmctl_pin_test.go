@@ -116,6 +116,32 @@ func TestHostBMCsForceAStalledGracefulRestart(t *testing.T) {
 	}
 }
 
+// Only csc-host's BMC fetches its virtual media again when it starts the host: the CSC reimage checks the ISO
+// server's log for a read of its image after its reset. The other BMCs keep bmc-mock's default.
+func TestOnlyTheCSCHostBMCFetchesVirtualMediaAgainOnStart(t *testing.T) {
+	for name, vm := range readStack(t) {
+		var spec struct {
+			Env map[string]struct {
+				Value string `yaml:"value"`
+			} `yaml:"env"`
+		}
+		encoded, err := yaml.Marshal(vm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(encoded, &spec); err != nil {
+			t.Fatal(err)
+		}
+		reinsert, set := spec.Env["BMC_VIRTUAL_MEDIA_REINSERT_ON_START"]
+		switch {
+		case name == "csc-host-bmc" && reinsert.Value != "true":
+			t.Errorf("%s: BMC_VIRTUAL_MEDIA_REINSERT_ON_START = %q, want true", name, reinsert.Value)
+		case name != "csc-host-bmc" && set:
+			t.Errorf("%s sets BMC_VIRTUAL_MEDIA_REINSERT_ON_START; only csc-host-bmc should", name)
+		}
+	}
+}
+
 // csc-host has NVMe disks like a production CSC: its root disk and its data volume both attach through vmctl's nvme
 // controller, so a reimage writes the OS to the root disk, /dev/nvme0n1.
 func TestCSCHostDisksAreNVMe(t *testing.T) {

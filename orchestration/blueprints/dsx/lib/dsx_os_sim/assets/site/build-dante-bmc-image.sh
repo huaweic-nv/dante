@@ -15,8 +15,8 @@ readonly nico_local_dir=$(cd -- "$1" && pwd)
 readonly output_reference=$2
 readonly adapter_inputs="$nico_local_dir/bmc-mock"
 # DANTE's pinned bmc-mock source (nico-local/bmc-mock/source.env) and the digest of GitHub's archive of it.
-readonly source_commit=178eaf1608ca3d7882ca969b93d4237152f15443
-readonly source_sha256=6ff8766e1f52f0bc44b775faa17b7fce622fd2d134e9bfa3b39822b02316a3af
+readonly source_commit=f7a6a3a2abba28eea601ac4adc6f8dfd72d03fa9
+readonly source_sha256=4df6fccc9de55d3504d0e2d7fa23dd6d5b2034e5cf402718dd72c4eeb364aac4
 readonly source_url="${DSX_SITE_INFRA_CONTROLLER_ARCHIVE_URL:-https://github.com/huaweic-nv/infra-controller/archive}/$source_commit.tar.gz"
 readonly debian_mirror=${DSX_SITE_DEBIAN_URL:-http://deb.debian.org/debian}
 readonly image_tag=localhost/nico/bmc-mock:dsx-site

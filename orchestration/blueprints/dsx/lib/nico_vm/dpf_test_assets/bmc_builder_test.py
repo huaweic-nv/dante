@@ -275,6 +275,21 @@ elif args[0]=="wait": print("0")
         self.assertIn("invalid BMC_HPE_ILO5_LEGACY_GRACEFUL_RESTART", result.stderr)
         self.assertFalse(self.log.exists(), "an invalid setting starts nothing")
 
+    def test_guest_launcher_reinserts_virtual_media_on_start_only_when_set(self):
+        launcher, _ = self.guest_launcher()
+        flag = "--reinsert-virtual-media-on-start"
+        _, _, args = self.run_launcher(launcher)
+        self.assertNotIn(flag, args)
+        _, _, args = self.run_launcher(launcher, BMC_VIRTUAL_MEDIA_REINSERT_ON_START="false")
+        self.assertNotIn(flag, args)
+        _, _, args = self.run_launcher(launcher, BMC_VIRTUAL_MEDIA_REINSERT_ON_START="true")
+        self.assertIn(flag, args)
+        result = subprocess.run(["sh", str(launcher)], env=self.env|{"BMC_VIRTUAL_MEDIA_REINSERT_ON_START": "yes"},
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid BMC_VIRTUAL_MEDIA_REINSERT_ON_START", result.stderr)
+        self.assertFalse(self.log.exists(), "an invalid setting starts nothing")
+
     def test_guest_launcher_passes_graceful_restart_escalation_only_when_set(self):
         # The shim's opt-in GracefulRestart escalation reaches the BMC container
         # only when configured; unset or empty leaves the arguments unchanged.

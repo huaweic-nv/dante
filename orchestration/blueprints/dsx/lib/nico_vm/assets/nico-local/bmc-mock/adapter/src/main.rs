@@ -120,6 +120,11 @@ struct Args {
     /// fails. For an installer image whose import takes longer than a Redfish client waits.
     #[clap(long)]
     virtual_media_returns_when_queued: bool,
+    /// Fetch inserted HTTP(S) media from their URLs again whenever a power command starts the
+    /// host, as a BMC that streams remote media while its host boots; a medium that cannot be
+    /// fetched again is ejected. For an installer that checks its host read the image again.
+    #[clap(long)]
+    reinsert_virtual_media_on_start: bool,
     #[clap(long)]
     redfish_auth: bool,
     /// Accepted for compatibility with upstream launch options; only libvirt is supported.
@@ -339,6 +344,7 @@ async fn start(
             restart_loads_persistent_definition: true,
             virtual_media_timeout: args.virtual_media_timeout_seconds.map(Duration::from_secs),
             virtual_media_returns_when_queued: args.virtual_media_returns_when_queued,
+            reinsert_virtual_media_on_start: args.reinsert_virtual_media_on_start,
         },
         stop.clone().drop_guard(),
     );

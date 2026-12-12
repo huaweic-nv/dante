@@ -104,6 +104,13 @@ case "$media_queued" in
   true|false) ;;
   *) echo "invalid BMC_VIRTUAL_MEDIA_RETURNS_WHEN_QUEUED" >&2; exit 2 ;;
 esac
+# true: fetch inserted HTTP(S) media from their URLs again whenever a power command starts the host, as a BMC that
+# streams remote media while its host boots.
+media_reinsert=${BMC_VIRTUAL_MEDIA_REINSERT_ON_START:-false}
+case "$media_reinsert" in
+  true|false) ;;
+  *) echo "invalid BMC_VIRTUAL_MEDIA_REINSERT_ON_START" >&2; exit 2 ;;
+esac
 
 container_name=nico-bmc
 ready_file=/run/vm-nico-bmc-ready
@@ -216,6 +223,9 @@ if [ -n "$media_timeout" ]; then
 fi
 if [ "$media_queued" = true ]; then
   set -- "$@" --virtual-media-returns-when-queued
+fi
+if [ "$media_reinsert" = true ]; then
+  set -- "$@" --reinsert-virtual-media-on-start
 fi
 if [ "$hpe_legacy_restart" = true ]; then
   set -- "$@" --hpe-ilo5-legacy-graceful-restart

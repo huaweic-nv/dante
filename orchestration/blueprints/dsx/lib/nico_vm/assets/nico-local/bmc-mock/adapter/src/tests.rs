@@ -995,3 +995,52 @@ async fn chassis_serial_replaces_the_mac_derived_serial() {
         );
     }
 }
+
+/// `--reinsert-virtual-media-on-start` fetches an inserted medium from its URL again before a
+/// Redfish reset starts the host, as a BMC that streams remote media while its host boots.
+#[tokio::test]
+async fn reinsert_virtual_media_on_start_fetches_the_media_again_before_a_reset() {
+    for (options, fetches) in [
+        (&["--hardware-profile", "dell_poweredge_r750"][..], 0),
+        (
+            &[
+                "--hardware-profile",
+                "dell_poweredge_r750",
+                "--reinsert-virtual-media-on-start",
+            ][..],
+            1,
+        ),
+    ] {
+        let bmc = Fixture::start(options).await;
+        let system = bmc.system().await;
+        let (status, _) = bmc
+            .request(
+                "POST",
+                &format!("{system}/VirtualMedia/ConfigCd/Actions/VirtualMedia.InsertMedia"),
+                json!({"Image": IMAGE}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let before = bmc.log().len();
+        let (status, _) = bmc
+            .request(
+                "POST",
+                &format!("{system}/Actions/ComputerSystem.Reset"),
+                json!({"ResetType": "ForceRestart"}),
+            )
+            .await;
+        assert!(status.is_success(), "{options:?}: {status}");
+        bmc.wait_for_command(before, &["reset"]).await;
+        let commands = bmc.log()[before..].to_vec();
+        let reset = commands.iter().position(|command| command == "reset").unwrap();
+        assert_eq!(
+            commands[..reset]
+                .iter()
+                .filter(|command| *command == "update-device")
+                .count(),
+            fetches,
+            "{options:?}: {commands:?}"
+        );
+        bmc.stop().await;
+    }
+}
